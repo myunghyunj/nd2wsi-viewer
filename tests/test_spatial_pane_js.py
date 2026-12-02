@@ -187,7 +187,7 @@ const outputs=[];
 const parent={postMessage:message=>outputs.push(message)};
 const context=vm.createContext({
   state, outputs, VIEWPORT_PROTOCOL_VERSION:2, VIEWPORT_EMIT_MS:50,
-  window:{parent,Nd2SpatialPane}, location:{origin:'http://localhost'},
+  window:{parent,Nd2SpatialPane,nd2DisplayedFrameKey:()=>'test-p1-t17-z3'}, location:{origin:'http://localhost'},
   crypto:{randomUUID:()=>`point-${++pointId}`},
   OpenSeadragon:{Point:class Point {constructor(x,y){this.x=x;this.y=y;}}},
   $:()=>({classList:{add(){},remove(){}}}),
@@ -246,7 +246,7 @@ def test_production_open_flush_drops_cancelled_draft_before_new_edit():
 
 def test_production_point_move_keeps_id_and_reports_t_z_and_revision():
     result = run_app("""
-      receiveSpatialCommand(command(1,{nd2wsi:'landmark-mode',active:true,editId:'edit',editRevision:7}));
+      receiveSpatialCommand(command(1,{nd2wsi:'landmark-mode',active:true,editId:'edit',editRevision:7,frameKey:'test-p1-t17-z3'}));
       placeLandmark({x:1,y:1}); placeLandmark({x:80,y:80});
       placeLandmark({x:3,y:2}); // move point 1, preserve its structural ID
       const points=outputs.filter(m=>m.nd2wsi==='landmark-points');

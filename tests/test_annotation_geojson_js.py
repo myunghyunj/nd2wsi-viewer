@@ -121,6 +121,99 @@ def test_large_valid_geojson_download_reopens_under_the_file_limit():
     assert result == {"first": True, "withinLimit": True, "second": True, "points": 160000}
 
 
+def test_recovery_import_reads_large_indented_drafts_and_bounds_utf8_save_bytes():
+    result = run("""
+      const draft=items=>({format:'nd2wsi-annotation-conflict/1',payload:{items}});
+      const makeFile=(data,spaces=0)=>{
+        const blob=new Blob([JSON.stringify(data,null,spaces)]);
+        blob.name='annotation-conflict.json';
+        return blob;
+      };
+      const coords=Array.from({length:249000},(_,i)=>[i%1000,i%800]);
+      const item={id:'path',type:'geojson',geojson:feature({type:'LineString',coordinates:coords})};
+      const legacy=makeFile(draft([item]),1);
+      const recovered=await api.openAnnotationFile(legacy);
+      const points=state.annotations[0].geojson.geometry.coordinates.length;
+      const pin={id:'pin',type:'pin',x:1,y:2,text:'界'.repeat(2_700_000)};
+      const current=makeFile(draft([pin]));
+      const utf8=await api.openAnnotationFile(current);
+      const ordinary=await api.openAnnotationFile(makeFile({items:[pin]}));
+      pin.text='界'.repeat(3_400_000);
+      const tooLarge=await api.openAnnotationFile(makeFile(draft([pin])));
+      let read=false;
+      const absurd=await api.openAnnotationFile({name:'draft.json',size:64*1024*1024+1,
+        text:async()=>{read=true;},slice:()=>{read=true;}});
+      return {legacyOver:legacy.size>geo.MAX_BYTES,recovered,points,utf8,ordinary,tooLarge,absurd,read,
+        stored:state.annotations[0].text.length};
+    """)
+    assert result == {"legacyOver": True, "recovered": True, "points": 249000, "utf8": True,
+                      "ordinary": False, "tooLarge": False, "absurd": False, "read": False, "stored": 2700000}
+
+
+def test_stale_draft_uses_source_dimensions_for_both_revision_formats():
+    result = run("""
+      const old='a'.repeat(64),changed='b'.repeat(64);
+      state.info.source_identity=old;
+      const source={name:state.info.name,width:1000,height:800,identity:old};
+      const payload={source,items:[{id:'old',type:'pin',x:2,y:3}]};
+      const doc={format:'nd2wsi-annotation-conflict/1',expected_revision:'missing@'+old+':150:1000x800',
+        current_revision:'missing@'+changed+':300:32x32',payload};
+      const current=await api.openAnnotationFile(file(doc,'draft.json'));
+      state.info.source_identity=changed;state.info.width=32;state.info.height=32;
+      const wrong=await api.openAnnotationFile(file(doc,'draft.json'));
+      state.info.source_identity=old;state.info.width=1000;state.info.height=800;
+      source.width=source.height=32;doc.expected_revision='missing@'+old+':150';
+      const legacy=await api.openAnnotationFile(file(doc,'old-draft.json'));
+      return {current,wrong,legacy};
+    """)
+    assert result == {"current": True, "wrong": False, "legacy": True}
+
+
+def test_aggregate_geojson_export_checks_total_points_features_and_bytes():
+    result = run("""
+      const coordinates=Array.from({length:130000},(_,i)=>[i%1000,i%800]);
+      const path=feature({type:'LineString',coordinates});
+      state.annotations=[];
+      const first=await api.openAnnotationFile(file(path)),second=await api.openAnnotationFile(file(path));
+      const count=state.annotations.length;api.exportAnnotationsGeoJSON();const points=messages.at(-1);
+      const pin={type:'pin',x:1,y:1};
+      state.annotations=Array.from({length:10001},(_,i)=>({...pin,id:String(i)}));
+      api.exportAnnotationsGeoJSON();const features=messages.at(-1);
+      state.annotations=[{...pin,id:'one',text:'界'.repeat(1_400_000)}];
+      api.exportAnnotationsGeoJSON();const expanded=messages.at(-1);
+      state.annotations=[{...pin,id:'one',text:'界'.repeat(2_700_000)}];
+      api.exportAnnotationsGeoJSON();const bytes=messages.at(-1);
+      return {first,second,count,points,features,expanded,bytes,downloads:downloads.length};
+    """)
+    assert result["first"] and result["second"] and result["count"] == 2
+    assert result["downloads"] == 0
+    assert "250000 coordinate points" in result["points"] and "Export .json" in result["points"]
+    assert "10000 GeoJSON features" in result["features"]
+    assert "Reopening" in result["expanded"] and "Export .json" in result["expanded"]
+    assert "8 MB" in result["bytes"] and "Split the marks" in result["bytes"]
+
+
+def test_recovery_preserves_identical_foreign_items_and_refuses_unmatched_drafts():
+    result = run("""
+      const first={id:'foreign-1',type:'ellipse',radii:[1,2]}, second={id:'foreign-2',type:'spline'};
+      state.annForeignItems=[first,second];
+      const pin={id:'local',type:'pin',x:1,y:2};
+      const payload={items:[pin,second,{radii:[1,2],type:'ellipse',id:'foreign-1'}]};
+      const wrap=()=>file({format:'nd2wsi-annotation-conflict/1',payload},'draft.json');
+      const ordinary=await api.openAnnotationFile(file(payload,'ordinary.json'));
+      const recovered=await api.openAnnotationFile(wrap());
+      const kept=state.annForeignItems[0]===first&&state.annForeignItems[1]===second;
+      payload.items[0]={...pin,id:'later'};payload.items[2].radii=[2,1];
+      const changed=await api.openAnnotationFile(wrap());
+      payload.items=[pin,second,second];
+      const duplicate=await api.openAnnotationFile(wrap());
+      return {ordinary,recovered,changed,duplicate,kept,ids:state.annotations.map(a=>a.id),message:messages.at(-1)};
+    """)
+    assert result["recovered"] and result["kept"] and result["ids"] == ["local"]
+    assert not result["ordinary"] and not result["changed"] and not result["duplicate"]
+    assert "Both files are preserved" in result["message"] and "manually" in result["message"]
+
+
 @pytest.mark.parametrize("kind", ["FeatureCollection", "Feature", "array"])
 def test_qupath_polygons_holes_and_foreign_metadata_roundtrip_without_repair(kind):
     result = run(f"""

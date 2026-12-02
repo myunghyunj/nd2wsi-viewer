@@ -649,16 +649,17 @@ def test_tile_refresh_gate_handles_offscreen_missing_item_errors_reset_state_and
       // Missing item completes immediately without arming watchdog.
       gate.init('c=0');
       gate.request('c=1');
-      const missingState = { rendering: gate.isRendering(), timers: timers.size, redraws };
+      const missingState = { rendering: gate.isRendering(), timers: timers.size, redraws, painted: gate.isPainted('c=1') };
 
       // Offscreen item (null and false drawArea) completes immediately without arming watchdog.
       currentItem = makeItem();
       drawArea = null;
       gate.request('c=2');
-      const offscreenNull = { rendering: gate.isRendering(), timers: timers.size };
+      const offscreenNull = { rendering: gate.isRendering(), timers: timers.size, painted: gate.isPainted('c=2') };
       drawArea = false;
       gate.request('c=3');
-      const offscreenFalse = { rendering: gate.isRendering(), timers: timers.size };
+      gate.onTiledImageDrawn({ tiledImage: currentItem, tiles: [] });
+      const offscreenFalse = { rendering: gate.isRendering(), timers: timers.size, painted: gate.isPainted('c=3') };
 
       // Onscreen item: test stale vs active tile-load-failed.
       drawArea = { x: 0, y: 0, width: 100, height: 100 };
@@ -711,9 +712,9 @@ def test_tile_refresh_gate_handles_offscreen_missing_item_errors_reset_state_and
         clearedCount: cleared.length,
       };
     """)
-    assert out["missingState"] == {"rendering": False, "timers": 0, "redraws": 1}
-    assert out["offscreenNull"] == {"rendering": False, "timers": 0}
-    assert out["offscreenFalse"] == {"rendering": False, "timers": 0}
+    assert out["missingState"] == {"rendering": False, "timers": 0, "redraws": 1, "painted": False}
+    assert out["offscreenNull"] == {"rendering": False, "timers": 0, "painted": False}
+    assert out["offscreenFalse"] == {"rendering": False, "timers": 0, "painted": False}
     assert out["staleFailed"] is False
     assert out["wrongItemFailed"] is False
     assert out["activeFailed"] is True

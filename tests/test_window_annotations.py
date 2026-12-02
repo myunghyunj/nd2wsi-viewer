@@ -191,24 +191,27 @@ def test_replaced_source_has_independent_sidecar_and_rejects_queued_old_edits(tm
     registry = SlideRegistry(window_session=session)
     workspace = registry.annotation_workspace
 
-    def open_image(value):
+    def open_image(value, size):
         if source.exists():
             registry.close_all(immediate=True)
         replacement = tmp_path / "next.png"
-        Image.new("RGB", (32, 32), (value, value, value)).save(replacement)
+        Image.new("RGB", size, (value, value, value)).save(replacement)
         replacement.replace(source)
         state = registry.get(registry.add_direct(source))
         owner = annotation_source(state)
         return owner, workspace.read_for_source(state.annotations_path, owner)
 
     try:
-        a, (primary, _, rev_a, _) = open_image(0)
-        b, (unsaved, _, rev_b, _) = open_image(240)
+        a, (primary, _, rev_a, _) = open_image(0, (32, 32))
+        b, (unsaved, _, rev_b, _) = open_image(240, (64, 64))
         assert unsaved == primary and rev_b != rev_a
         with pytest.raises(AnnotationConflict) as stale:
             workspace.write(unsaved, {"source": b, "items": [{"id": "stale"}]}, rev_a)
         attempt = json.loads(stale.value.draft_path.read_bytes())["payload"]
         assert attempt["source"]["identity"] == a["identity"] and "fingerprint" not in attempt["source"]
+        assert (attempt["source"]["width"], attempt["source"]["height"]) == (32, 32)
+        assert attempt["calibration"] == {"status": "unknown"}
+        assert b"\n" not in stale.value.draft_path.read_bytes()
         workspace.write(primary, {"source": a, "items": [{"id": "first"}]}, rev_a)
         old_bytes = primary.read_bytes()
         independent, doc, rev_b, previous = workspace.read_for_source(primary, b)

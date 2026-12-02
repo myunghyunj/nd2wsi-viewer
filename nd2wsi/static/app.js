@@ -182,10 +182,12 @@ window.nd2CaptureViewState = () => window.Nd2ViewState.capture(state);
 
 // Read synchronously from this pane so a delayed viewport message cannot
 // associate clicked landmarks with a different acquisition plane.
+window.nd2DisplayedFrameKey = () => frameImageReady() ? activeFrameContext()?.key ?? null : null;
+
 window.nd2CompareLandmarkSource = () => {
   const info = state.info;
   if (!info?.source_identity || !info.generation || info.storage === "overview-degraded" ||
-      !spatialImageReady()) return null;
+      !frameImageReady()) return null;
   const plane = state.plate ? activeFrameParams() : (info.selection || {});
   if (!plane) return null;
   return {
@@ -1313,7 +1315,7 @@ function buildViewer() {
       stallTimeoutMs: 2000,
     })
     : null;
-  state.tileRefreshGate?.init?.(typeof tileQuery === "function" ? tileQuery() : "");
+  state.tileRefreshGate?.init?.(typeof tileQuery === "function" ? tileQuery() : "", { painted: !state.plate });
 
   const viewer = OpenSeadragon({
     id: "stage",
@@ -1512,7 +1514,7 @@ function reopenPreservingView(preservePose = false) {
       state.navRefreshPending = true;
       state.tileRefreshGate.request(currentQuery, { force: true });
     } else {
-      state.tileRefreshGate?.resetState?.(currentQuery);
+      state.tileRefreshGate?.resetState?.(currentQuery, { painted: !state.plate });
     }
     postViewportState("restore");
     finish(true);
@@ -4591,6 +4593,7 @@ function setLandmarkMode(message) {
   if (active && (!spatialPaneReady() || !state.viewportRelay.commandGate.current(message) || !message.editId ||
       !Number.isSafeInteger(message.editRevision))) return;
   if (active && message.editId === lm.editId && message.editRevision < lm.editRevision) return;
+  lm.frameKey = active ? message.frameKey : null;
   lm.editId = active ? message.editId : null;
   lm.editRevision = active ? message.editRevision : -1;
   if (Array.isArray(message.points)) {
@@ -4625,6 +4628,10 @@ function setLandmarkMode(message) {
 function placeLandmark(screenPoint) {
   const lm = state.landmark;
   if (!lm.active || !spatialPaneReady()) return;
+  if (state.plate && (!lm.frameKey || window.nd2DisplayedFrameKey() !== lm.frameKey)) {
+    showToast("Return to the original frame and wait for its pixels before placing a landmark.");
+    return;
+  }
   const img = imgPoint(screenPoint);
   const frame = activeFrameContext()?.frame;
   const acquired = { t: frame?.t ?? null, z: frame?.z ?? null };
@@ -4738,23 +4745,36 @@ async function openAnnotationFile(file) {
     if (!annotationOwnerReady() || annLocked() || state.quitPreparing) {
       throw new Error("annotations are unavailable or locked for this image");
     }
-    if (file.size > window.Nd2AnnotationGeoJSON.MAX_BYTES) throw new Error("annotation files must be smaller than 8 MB");
+    const oversized = file.size > window.Nd2AnnotationGeoJSON.MAX_BYTES;
+    if (oversized) {
+      // Old recovery files indent every coordinate. Identify the writer's header
+      // before reading a large file, then verify the envelope after parsing.
+      if (file.size > 64 * 1024 * 1024 || /\.geojson$/i.test(file.name) || !file.slice ||
+          !/^\s*\{\s*"format"\s*:\s*"nd2wsi-annotation-conflict\/1"\s*,/.test(await file.slice(0, 256).text())) {
+        throw new Error("annotation files must be at most 8 MB, or a recovery draft up to 64 MiB");
+      }
+      if (request !== state.annImportSeq) return false;
+    }
     const text = await file.text();
     if (request !== state.annImportSeq) return false;
     if (context !== state.annContext || site !== state.annSite || !annotationOwnerReady() ||
         annLocked() || state.quitPreparing) throw new Error("the image or annotation state changed while the file was opening");
-    const parsed = annotationItemsForThisSlide(JSON.parse(text), /\.geojson$/i.test(file.name));
+    const data = JSON.parse(text);
+    const geojson = /\.geojson$/i.test(file.name);
+    const recovery = !geojson && data?.format === "nd2wsi-annotation-conflict/1" && Array.isArray(data.payload?.items);
+    if (oversized && !recovery) throw new Error("oversized annotation file is not a recovery draft");
+    const parsed = annotationItemsForThisSlide(data, geojson);
     const { verified, append = false } = parsed;
     if (parsed.differentAcquisition && !window.confirm(
       "The acquisition for these annotations could not be matched to this image. Attach them to the current image?"
     )) return false;
-    // Checked before anything changes: a file the pane cannot draw is refused.
-    const items = window.Nd2AnnotationStore.normalizeItems(parsed.items,
-      () => "a" + Date.now().toString(36) + annCounter++);
+    const kept = state.annForeignItems || [];
+    const makeId = () => "a" + Date.now().toString(36) + annCounter++;
+    const items = recovery ? recoveryDrawableItems(parsed.items, kept, makeId)
+      : window.Nd2AnnotationStore.normalizeItems(parsed.items, makeId, kept.map(item => item?.id));
     if (!append && revision !== state.annRevision) throw new Error("annotations changed while the file was opening");
     // The sidecar's items kept aside stay, for an append and a replace alike:
     // the user cannot see or edit them, and every save sends them.
-    const kept = state.annForeignItems || [];
     const usedIds = new Set(state.annotations.concat(kept).map(item => item && item.id));
     const imported = append ? items.map(item => {
       let id;
@@ -4763,8 +4783,12 @@ async function openAnnotationFile(file) {
       return { ...item, id };
     }) : items;
     const combined = append ? state.annotations.concat(imported) : imported;
-    if (new Blob([JSON.stringify({ items: combined.concat(kept) })]).size > window.Nd2AnnotationGeoJSON.MAX_BYTES) {
-      throw new Error("the combined annotations exceed the 8 MB import limit");
+    const saveBody = { items: combined.concat(kept) };
+    if (recovery && typeof state.annServerRevision === "string") saveBody.expected_revision = state.annServerRevision;
+    const byteLimit = recovery ? 10_000_000 : window.Nd2AnnotationGeoJSON.MAX_BYTES;
+    if (new Blob([JSON.stringify(saveBody)]).size > byteLimit) {
+      throw new Error(recovery ? "the recovery draft exceeds the 10 MB save limit" :
+        "the combined annotations exceed the 8 MB import limit");
     }
     if (!append) closeEditor(false);
     if (typeof pushUndoSnapshot === "function") pushUndoSnapshot(undefined, "import annotations");
@@ -4781,10 +4805,28 @@ async function openAnnotationFile(file) {
   } finally { if (request === state.annImportSeq) $("ann-file").value = ""; }
 }
 
-function downloadJsonFile(data, filename, mime) {
+function recoveryDrawableItems(items, kept, makeId) {
+  const store = window.Nd2AnnotationStore;
+  const draft = store.splitItems(items, makeId);
+  if (!draft.foreign.length) {
+    return kept.length ? store.normalizeItems(draft.items, makeId, kept.map(item => item?.id)) : draft.items;
+  }
+  // Sidecar writers may reorder object members or unsupported marks. Compare
+  // their full JSON values, including duplicate entries.
+  const values = list => list.map(item => JSON.stringify(item, (_, value) => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return value;
+    return Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]]));
+  })).sort();
+  const saved = values(draft.foreign), current = values(kept);
+  if (saved.length !== current.length || saved.some((item, i) => item !== current[i])) {
+    throw new Error("Unsupported marks differ between the draft and this sidecar. Both files are preserved; reconcile their marks manually.");
+  }
+  return draft.items;
+}
+
+function downloadJsonFile(data, filename, mime, blob = new Blob([JSON.stringify(data)], { type: mime })) {
   const context = state.info?.window;
   if (context?.role === "agent") filename = `agent-${context.id.slice(0, 12)}_${filename}`;
-  const blob = new Blob([JSON.stringify(data)], { type: mime });
   const a = document.createElement("a");
   const url = URL.createObjectURL(blob);
   a.href = url;
@@ -4833,11 +4875,11 @@ async function restoreViewBookmark(bookmark, request) {
     }
     const owner = activeFrameContext()?.key;
     const deadline = Date.now() + 10000;
-    while (!spatialImageReady() && Date.now() < deadline && request === bookmarkRequest) {
+    while (!frameImageReady() && Date.now() < deadline && request === bookmarkRequest) {
       await new Promise(resolve => setTimeout(resolve, 50));
     }
     if (request !== bookmarkRequest) return;
-    if (!spatialImageReady() || activeFrameContext()?.key !== owner || state.sceneSwitching ||
+    if (!frameImageReady() || activeFrameContext()?.key !== owner || state.sceneSwitching ||
         state.quitPreparing || state.viewportRelay.compare?.enabled) {
       throw new Error("The displayed image changed or is still loading. Restore the bookmark again.");
     }
@@ -4864,7 +4906,7 @@ function wireViewBookmarks() {
   $("bookmark-save").onclick = () => {
     try {
       if (!name.value.trim()) { name.focus(); throw new Error("Enter a bookmark name."); }
-      if (!spatialImageReady() || state.quitPreparing || state.sceneSwitching) throw new Error("Wait for the image to open.");
+      if (!frameImageReady() || state.quitPreparing || state.sceneSwitching) throw new Error("Wait for the current frame to finish drawing.");
       const bookmark = window.Nd2ViewBookmarks.capture(name.value, state.info, activeFrameParams(), state.viewer.viewport);
       if ($("bookmark-include-luts").checked) {
         bookmark.luts = JSON.parse(window.Nd2LutTransfer.encode(state.info.channels, state.luts, state.info.dtype));
@@ -5002,7 +5044,23 @@ function exportAnnotationsGeoJSON() {
   doc.coordinate_space = owner.coordinate_space;
   doc.source = owner.source;
   doc.selection = owner.selection;
-  downloadJsonFile(doc, geojsonFilename(state.info), "application/geo+json");
+  const geo = window.Nd2AnnotationGeoJSON, mime = "application/geo+json";
+  const blob = new Blob([JSON.stringify(doc)], { type: mime });
+  try {
+    if (blob.size > geo.MAX_BYTES) throw new Error("The file exceeds 8 MB.");
+    const reopened = geo.parse(doc, state.info);
+    const idPrefix = "a" + Date.now().toString(36);
+    reopened.forEach((item, i) => { item.id = idPrefix + (reopened.length + i); });
+    if (new Blob([JSON.stringify({ items: reopened })]).size > geo.MAX_BYTES) {
+      throw new Error("Reopening these features would exceed the 8 MB annotation limit.");
+    }
+  } catch (error) {
+    const alternative = new Blob([JSON.stringify(owner)]).size <= geo.MAX_BYTES
+      ? "Use Export .json or split the marks into smaller sets." : "Split the marks into smaller sets before exporting.";
+    showToast("Could not export GeoJSON: " + error.message + " " + alternative);
+    return;
+  }
+  downloadJsonFile(doc, geojsonFilename(state.info), mime, blob);
   showToast("exported " + doc.features.length + " annotation" + (doc.features.length === 1 ? "" : "s") + " as GeoJSON" +
     keptItemsExportNote());
 }
@@ -5110,7 +5168,19 @@ function selectionMatchesCurrent(current, fileSelection) {
 }
 
 function annotationItemsForThisSlide(data, geojsonFile = false) {
-  if (!geojsonFile && data?.format === "nd2wsi-annotation-conflict/1") data = data.payload;
+  if (!geojsonFile && data?.format === "nd2wsi-annotation-conflict/1") {
+    const draft = data;
+    data = draft.payload;
+    const owner = data?.source?.identity;
+    // Drafts from versions that recorded only identity and mtime can contain
+    // the replacement's dimensions. Recover from the original acquisition.
+    const previous = typeof draft.expected_revision === "string" ? draft.expected_revision.split("@").pop() : "";
+    const current = typeof draft.current_revision === "string" ? draft.current_revision.split("@").pop().split(":")[0] : "";
+    if (owner && owner === state.info.source_identity && current && current !== owner &&
+        /^[a-f0-9]{64}:-?\d+$/.test(previous) && previous.startsWith(owner + ":")) {
+      data = { ...data, source: { ...data.source, width: state.info.width, height: state.info.height } };
+    }
+  }
   if (geojsonFile || window.Nd2AnnotationGeoJSON.isGeoJSON(data)) {
     const items = window.Nd2AnnotationGeoJSON.parse(data, state.info);
     const owner = annotationItemsForThisSlide({ items: [], source: data.source,
@@ -5818,6 +5888,10 @@ function spatialImageReady() {
   const viewer = state.viewer;
   return Boolean(viewer?.viewport && viewer.world?.getItemCount() &&
     !state.viewportRelay.reopening && !state.viewportRelay.contextChanging);
+}
+
+function frameImageReady() {
+  return spatialImageReady() && (!state.plate || Boolean(state.tileRefreshGate?.isPainted(tileQuery())));
 }
 
 function spatialPaneReady() {

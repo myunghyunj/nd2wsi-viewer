@@ -739,7 +739,7 @@
         : edit?.pairs.get(sid)?.landmarks || compare.pairs.get(sid)?.landmarks || [];
       sendSpatial(sid, {
         nd2wsi: "landmark-mode", active: Boolean(active), needed: LANDMARKS_NEEDED,
-        points: clonePoints(points), editId: edit?.editId ?? null,
+        points: clonePoints(points), frameKey: edit?.frameKeys?.get(sid) ?? null, editId: edit?.editId ?? null,
         editRevision: edit?.editRevision ?? 0, ...extra,
       });
     }
@@ -775,6 +775,11 @@
       if (!source?.identity || !source.generation) return null;
       return JSON.stringify([source.identity, includeGeneration ? source.generation : null, source.series,
         source.plane, source.size, source.umPerPixelXY]);
+    }
+
+    function landmarkFrameKey(sid) {
+      const pane = frames.get(sid)?.contentWindow;
+      return pane?.nd2DisplayedFrameKey?.() ?? null;
     }
 
     function landmarkFilesReady() {
@@ -869,6 +874,11 @@
       if (compare.pendingNudge) return;
       if (!spatialGroupReady("edit") || (compare.pendingRequest && compare.pendingRequest.kind !== "sync") ||
           compare.landmark.active) return;
+      const frameKeys = new Map(groupSids().map(sid => [sid, landmarkFrameKey(sid)]));
+      if ([...frameKeys.values()].some(key => !key)) {
+        showError("Wait for the current frame in every pane to finish drawing.");
+        return;
+      }
       clearPendingRequest();
       clearViewportRoutes();
       api.closePairPicker(false);
@@ -892,7 +902,7 @@
         groupSessionId: compare.groupSessionId, groupEpoch: compare.groupEpoch,
         expectedTargets: [...groupSids()],
         contexts: new Map(groupSids().map((sid) => [sid, spatialEnvelope(sid)])),
-        anchorSet, sources, pairs: before.pairs,
+        anchorSet, sources, frameKeys, pairs: before.pairs,
         candidates: new Map(), pointRevisions: new Map(), reflectionPolicy: "keep",
       }};
       for (const sid of compare.members) fitPair(sid);
@@ -904,6 +914,7 @@
     function validLandmarkMessage(sid, data) {
       const edit = compare.landmark.edit;
       return compare.landmark.active && edit && inGroup(sid) && currentEnvelope(data, sid) &&
+        edit.frameKeys.get(sid) === landmarkFrameKey(sid) &&
         sourceKey(edit.sources.get(sid)) === sourceKey(landmarkSource(sid)) &&
         data.editId === edit.editId && data.editRevision === edit.editRevision;
     }
@@ -915,6 +926,7 @@
           edit.groupSessionId !== compare.groupSessionId || edit.groupEpoch !== compare.groupEpoch ||
           edit.expectedTargets.length !== groupSids().length ||
           !edit.expectedTargets.every((sid) => inGroup(sid) &&
+            edit.frameKeys.get(sid) === landmarkFrameKey(sid) &&
             sourceKey(edit.sources.get(sid)) === sourceKey(landmarkSource(sid)) &&
             sameIdentity(edit.contexts.get(sid), localIdentity(compare.states.get(sid))))) return false;
       return compare.members.every((sid) => {

@@ -1242,6 +1242,21 @@ def _can_lazy_stream_untiled(
     return (comp0 == 1) or (strip_bytes0 <= limit)
 
 
+def _apply_tiff_photometric(attrs: dict[str, Any], layout: _ParsedSeriesLayout) -> None:
+    """Declare white-zero presentation separately from stored samples."""
+    if not layout.white_is_zero:
+        return
+    meta = attrs["nd2wsi"]
+    meta["white_is_zero"] = True
+    bits = layout.bits_per_sample
+    if layout.dtype.kind == "u" and bits is not None and 0 < bits <= layout.dtype.itemsize * 8:
+        meta["tiff_bits_per_sample"] = bits
+        maximum = float((1 << bits) - 1)
+        attrs["omero"]["channels"][0]["window"] = {
+            "start": 0.0, "end": maximum, "min": 0.0, "max": maximum,
+        }
+
+
 def _build_direct_plane_attrs(
     *,
     layout: _ParsedSeriesLayout,
@@ -1252,6 +1267,7 @@ def _build_direct_plane_attrs(
     notes: list[str],
     magnification: float | None,
     cal_source: str,
+    partial_axes: dict[str, float] | None = None,
     shapes: list[tuple[int, int]],
     tile: int,
     windows: list[dict[str, float]],
@@ -1270,8 +1286,9 @@ def _build_direct_plane_attrs(
         selection=selection,
         notes=notes,
         magnification=magnification,
-        calibration_source=cal_source if pixel_size_um else "unknown",
+        calibration_source=cal_source,
     )
-    attrs = build_group_attrs(src_info, shapes, tile, windows)
+    attrs = build_group_attrs(src_info, shapes, tile, windows, partial_axes=partial_axes)
+    _apply_tiff_photometric(attrs, layout)
     attrs["nd2wsi"]["direct"] = True
     return attrs

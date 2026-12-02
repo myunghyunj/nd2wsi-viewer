@@ -15,6 +15,8 @@ No private research data or sample paths belong in public release assets or note
 
 ## macOS code signing, notarization, and Gatekeeper verification
 
+For a local Mac beta, download `macos-beta-kit` and `macos-arm64-release` from the same successful PR CI run. Extract the outer archives and the kit's `nd2wsi-macos-beta-kit.zip`, then open `Launch.command` on an Apple silicon Mac. It matches the DMG to the exact tested commit and opens the bundled sample in a fresh Agent session. Follow the kit's `README.txt` for the expected field of view and measurement values. Record the commit in the local beta report.
+
 Select **Exercise the DMG in a fresh Agent window** when dispatching `macos-release` to run the separate `native-gui` job. It downloads the build artifact, verifies the DMG checksum and opens a checksum-verified ND2 in WKWebView. The `macos-native-gui-evidence` artifact records the result. The job requires an active graphical session for the native keyboard checks. Keep the downloaded-artifact verification on a Mac with a desktop when the hosted runner cannot exercise it.
 
 `packaging/sign_release.sh` and `.github/workflows/macos-release.yml` support three macOS signing modes, recorded verbatim in `dist/macos/build-info.json` under `"signing"`:
