@@ -368,6 +368,21 @@ jobs:
           path: dist/macos
       - name: Fetch disposable real ND2 fixtures
         run: python3 scripts/fetch_testdata.py --dest "$RUNNER_TEMP/gui-fixtures"
+      - uses: astral-sh/setup-uv@v5
+        with:
+          version: '0.12.10'
+          python-version: '3.13'
+      - name: Prepare the disposable viewing cache for the read-only Agent window
+        run: |
+          uv run --frozen python - "$RUNNER_TEMP/gui-fixtures/example_cell.nd2" <<'PY'
+          import sys
+          from pathlib import Path
+          from nd2wsi.convert import ensure_cache, existing_cache_store
+
+          source = Path(sys.argv[1])
+          cache = ensure_cache(source)
+          assert existing_cache_store(source, read_only=True) == cache, cache
+          PY
       - name: Exercise the downloaded app in WKWebView
         timeout-minutes: 4
         working-directory: dist/macos
