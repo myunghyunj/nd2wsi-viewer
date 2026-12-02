@@ -553,6 +553,9 @@ def _pixel_payload(
         value = raw.item() if hasattr(raw, "item") else raw
         if isinstance(value, float) and not math.isfinite(value):
             value = None
+        elif isinstance(value, int) and abs(value) > (1 << 53) - 1:
+            # JSON numeric literals outside this range lose precision in the HUD.
+            value = str(value)
         values.append(
             {
                 "name": channels[i].get("label") or f"Channel {i}",

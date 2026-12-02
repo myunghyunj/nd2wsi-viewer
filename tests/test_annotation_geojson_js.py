@@ -62,6 +62,65 @@ def test_native_export_import_preserves_pixel_geometry_names_and_colors():
     assert result["parsed"] == result["source"]
 
 
+def test_portable_marks_identify_equal_sized_scenes_and_refuse_ambiguous_legacy_files():
+    result = run("""
+      state.plate={focus:0};state.info.plate={annotationScope:'plane',P:1};
+      state.info.seriesCount=2;
+      state.info.seriesList=[0,1].map(index=>({index,width:1000,height:800,tCount:1,zCount:3}));
+      context.activeFrameParams=()=>({t:0,p:0,z:1});context.annotationStore={ownsFrame:()=>true};
+      const at=index=>{state.info.seriesIndex=index;state.info.selection={p:index};};
+      const accepts=doc=>{try{return api.annotationItemsForThisSlide(doc).verified;}catch{return false;}};
+      at(1);
+      const native=api.annotationDocument();api.exportAnnotationsGeoJSON();const geo=downloads[0].doc;
+      const own=[accepts(native),accepts(geo)];
+      at(0);const other=[accepts(native),accepts(geo)];
+      const legacy=structuredClone(native);delete legacy.source.seriesIndex;legacy.selection.p=0;
+      const ambiguous=accepts(legacy);
+      at(1);state.info.seriesList[0].width=200;
+      return {selection:native.selection,own,other,ambiguous,unique:accepts(legacy)};
+    """)
+    assert result == {"selection": {"t": 0, "p": 1, "z": 1}, "own": [True, True],
+                      "other": [False, False], "ambiguous": False, "unique": True}
+
+
+def test_replaced_acquisition_requires_explicit_reattachment_for_native_and_geojson():
+    result = run("""
+      state.info.source_identity='first';
+      const native=api.annotationDocument();api.exportAnnotationsGeoJSON();
+      const geoFile=file(downloads[0].doc), nativeFile=file(native,'saved.annotations.json');
+      state.info.source_identity='replacement';
+      let asked=0;
+      context.window.confirm=()=>{asked++;return false;};
+      const rejected=[await api.openAnnotationFile(nativeFile),await api.openAnnotationFile(geoFile)];
+      const before=saved.length;
+      context.window.confirm=()=>{asked++;return true;};
+      const recovery=file({format:'nd2wsi-annotation-conflict/1',payload:native},'recovery.json');
+      const accepted=await api.openAnnotationFile(recovery);
+      return {asked,rejected,before,accepted,after:saved.length};
+    """)
+    assert result == {"asked": 3, "rejected": [False, False], "before": 0, "accepted": True, "after": 1}
+
+
+def test_large_valid_geojson_download_reopens_under_the_file_limit():
+    result = run("""
+      const points=Array.from({length:160000},(_,i)=>[i%950+1,Math.floor(i/950)+1]);
+      const text=JSON.stringify(collection([feature({type:'LineString',coordinates:points})]));
+      const uploaded={name:'large.geojson',size:text.length,text:async()=>text};
+      const first=await api.openAnnotationFile(uploaded);
+      let download;
+      context.URL={createObjectURL:blob=>{download=blob;return 'blob:test';}};
+      context.setTimeout=()=>{};
+      context.document={createElement:()=>({click(){},remove(){}}),body:{append(){}}};
+      vm.runInContext(section('function downloadJsonFile','function annotationFeature'),context);
+      api.exportAnnotationsGeoJSON();
+      state.annotations=[];
+      const second=await api.openAnnotationFile({name:'saved.geojson',size:download.size,text:()=>download.text()});
+      return {first,withinLimit:download.size<=geo.MAX_BYTES,second,
+        points:state.annotations.find(a=>a.type==='geojson')?.geojson.geometry.coordinates.length};
+    """)
+    assert result == {"first": True, "withinLimit": True, "second": True, "points": 160000}
+
+
 @pytest.mark.parametrize("kind", ["FeatureCollection", "Feature", "array"])
 def test_qupath_polygons_holes_and_foreign_metadata_roundtrip_without_repair(kind):
     result = run(f"""

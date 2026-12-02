@@ -15,6 +15,8 @@ No private research data or sample paths belong in public release assets or note
 
 ## macOS code signing, notarization, and Gatekeeper verification
 
+Select **Exercise the DMG in a fresh Agent window** when dispatching `macos-release` to run the separate `native-gui` job. It downloads the build artifact, verifies the DMG checksum and opens a checksum-verified ND2 in WKWebView. The `macos-native-gui-evidence` artifact records the result. The job requires an active graphical session for the native keyboard checks. Keep the downloaded-artifact verification on a Mac with a desktop when the hosted runner cannot exercise it.
+
 `packaging/sign_release.sh` and `.github/workflows/macos-release.yml` support three macOS signing modes, recorded verbatim in `dist/macos/build-info.json` under `"signing"`:
 
 - `"ad-hoc"` (default when signing secrets are absent): strips file-provider extended attributes (`xattr -cr`), preserves official Sparkle helper signatures and entitlements, ad-hoc signs all remaining Mach-O binaries and the outer `.app` bundle, and verifies `codesign --verify --deep --strict --verbose=2`.

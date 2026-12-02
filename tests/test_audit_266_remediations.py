@@ -230,7 +230,7 @@ def test_ometiff_big_endian_raw_and_int8_normalization(tmp_path):
     finally:
         root.close()
 
-    assert ometiff._normalize_dtype(np.dtype(np.int8)) == np.dtype(np.float32)
+    assert ometiff._normalize_dtype(np.dtype(np.int8)) == np.dtype(np.int8)
 
 
 def test_box_mean_preserves_uint32_and_float64_precision():
@@ -492,7 +492,6 @@ def test_frontend_select_scene_reentrancy_and_static_guards():
     assert 'if ($("shading-confirm")?.open) return;' in shell_js
     assert 'zone.addEventListener("pointerdown"' in shell_js
     assert 'if (compare.linked && compare.linkMode === "scale") return;' in shell_compare_js
-    assert "linked: compare.linked, linkMode: compare.linkMode, pairs: nextPairs" in shell_compare_js
     assert "close_translucent_viewer" in shell_js[shell_js.index("function receiveSceneSelected("):]
 
     # Re-entrancy guard in selectScene

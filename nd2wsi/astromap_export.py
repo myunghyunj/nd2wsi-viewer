@@ -18,12 +18,15 @@ from collections import OrderedDict
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
 from . import render
 from .annotation_sidecars import slide_stem
+
+if TYPE_CHECKING:
+    from .astromap_measurements import MeasurementPlan
 
 MAX_EDGE = 8000
 MAX_ROIS = 2000
@@ -228,7 +231,7 @@ class AstromapPlan:
         return output
 
 
-def prepare_astromap(state, payload: dict, *, resolve_frame, filename_prefix="") -> AstromapPlan:
+def prepare_astromap(state, payload: dict, *, resolve_frame, filename_prefix="") -> AstromapPlan | MeasurementPlan:
     if not isinstance(payload, dict):
         raise AstromapError("Expected an AstroMap export object")
     include_pdf = payload.get("include_pdf", False)
@@ -238,6 +241,9 @@ def prepare_astromap(state, payload: dict, *, resolve_frame, filename_prefix="")
         raise AstromapError("The slide generation is required")
     if payload["generation"] != state.generation:
         raise AstromapConflict("The pyramid changed; refresh the slide before exporting")
+    measurements = payload.get("measurements", False)
+    if type(measurements) is not bool:
+        raise AstromapError("measurements must be a boolean")
     meta = state.attrs["nd2wsi"]
     levels = meta["levels"]
     width, height = (int(levels[0][key]) for key in ("width", "height"))
@@ -246,6 +252,10 @@ def prepare_astromap(state, payload: dict, *, resolve_frame, filename_prefix="")
     source_boxes = convert_boxes(payload.get("rois"), (width, height), (width, height)) if include_pdf else ()
     channels = payload.get("channels")
     count = len(state.attrs["omero"]["channels"])
+    if measurements:
+        if meta.get("kind") == "overview-degraded" or str(levels[0]["path"]) != "0":
+            raise AstromapError("Reopen the original acquisition to measure native pixels")
+        channels = list(range(count))
     if (not isinstance(channels, list) or len(channels) > count
             or any(type(c) is not int or not 0 <= c < count for c in channels)
             or len(set(channels)) != len(channels)):
@@ -318,6 +328,31 @@ def prepare_astromap(state, payload: dict, *, resolve_frame, filename_prefix="")
     candidates = [lv for lv in levels if lv["width"] >= size[0] and lv["height"] >= size[1]]
     level = min(candidates or [levels[0]], key=lambda lv: lv["width"] * lv["height"])
     stem = filename_prefix + _filename(str(meta.get("source", "slide"))) + suffix
+    if measurements:
+        from .annotation_workspace import annotation_source
+        from .astromap_measurements import MeasurementPlan, calibrated_area
+        from .region_export import _original_export_root
+
+        if state.plate is None and (state.manifest.get("h_correction") or {}).get("applied"):
+            root = _original_export_root(root, levels[0], meta["dtype"])
+        resolved_z = base_sel.get("z_resolved")
+        selection = ((t_idx, p_idx, z_idx) if state.plate is not None else
+                     (base_sel.get("t", 0), base_sel.get("p", 0),
+                      resolved_z if resolved_z is not None else base_sel.get("z", 0)))
+        numbers = [r.get("number", i) for i, r in enumerate(payload["rois"], 1)
+                   if r.get("enabled", True)]
+        if any(type(i) is not int or i < 1 for i in numbers) or len(set(numbers)) != len(numbers):
+            raise AstromapError("Expected unique positive ROI numbers")
+        labels = [str(ch.get("label") or f"Ch{i+1}")
+                  for i, ch in enumerate(state.attrs["omero"]["channels"])]
+        geometry = (width, height)
+        return MeasurementPlan(
+            array=root["0"], source=str(meta.get("source", "")),
+            source_identity=annotation_source(state).get("identity"), generation=state.generation,
+            selection=selection, labels=labels, pixel_area=calibrated_area(meta.get("pixel_size_um")),
+            size=geometry, boxes=convert_boxes(payload["rois"], geometry, geometry),
+            numbers=numbers, stem=stem,
+        )
     return AstromapPlan(root, attrs_for_export, str(level["path"]), size, boxes, tuple(channels), window, stem,
                        include_pdf, source_boxes, tuple(levels))
 
@@ -366,7 +401,7 @@ class AstromapDownloads:
             self._prune()
             self._schedule()
 
-    def create(self, plan: AstromapPlan, owner) -> dict:
+    def create(self, plan: AstromapPlan | MeasurementPlan, owner) -> dict:
         if not self._build.acquire(blocking=False):
             raise AstromapConflict("An AstroMap export is already running in this window")
         folder = None

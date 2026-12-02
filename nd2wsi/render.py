@@ -540,9 +540,9 @@ def composite(
         colors = parse_colors(col, colors)
     gammas = gammas or [1.0] * len(windows)
     floating = np.issubdtype(region.dtype, np.floating)
-    # Preserve both sub-micro windows and small float64 differences at large
-    # offsets. Integer sources keep the existing float32 compositing path.
-    working_dtype = np.float64 if floating else np.float32
+    # Float32 would collapse adjacent 32-bit integer counts above 2**24
+    # before the display window is applied.
+    working_dtype = np.float64 if floating or region.dtype.itemsize >= 4 else np.float32
 
     if rgb:
         # RGB components keep their physical R/G/B slots, not fluorescence

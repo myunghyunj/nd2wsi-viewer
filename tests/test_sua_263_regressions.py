@@ -337,12 +337,12 @@ def test_sua2_corrupt_legacy_site_sidecar_never_poisons_canonical_and_recovers(t
         # C4: unreadable 2.6.1 legacy site sidecar is left untouched; GET opens empty
         # at the canonical path and POST creates the canonical file.
         code_ok_empty, body_empty = _http_request(f"{base}/api/annotations?t=0&p=0&z=0")
-        assert code_ok_empty == 200 and body_empty == {"items": [], "path": str(canonical)}
+        assert code_ok_empty == 200 and body_empty == {"items": [], "path": str(canonical), "revision": "missing"}
         assert legacy.read_bytes() == corrupt_bytes
         assert not canonical.exists()
 
         code_post, body_post = _http_request(
-            f"{base}/api/annotations?t=0&p=0&z=0", payload={"items": [{"id": "x"}]}
+            f"{base}/api/annotations?t=0&p=0&z=0", payload={"items": [{"id": "x"}], "expected_revision": body_empty["revision"]}
         )
         assert code_post == 200 and body_post["path"] == str(canonical)
         assert legacy.read_bytes() == corrupt_bytes
@@ -761,14 +761,14 @@ def test_sua5_cli_annotations_post_returns_409_when_window_lock_is_held(tmp_path
         finally:
             lock.release()
 
-        code_after, _ = _http_request(url, payload={"items": [{"id": "cli-after-release"}]})
+        code_after, _ = _http_request(url, payload={"items": [{"id": "cli-after-release"}], "expected_revision": _http_request(url)[1]["revision"]})
         assert code_after == 200
         assert json.loads(sidecar.read_text(encoding="utf-8"))["items"] == [{"id": "cli-after-release"}]
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX permissions, flock and symlinks")
 @pytest.mark.parametrize("failure", ["unopenable", "no-flock", "symlink"])
-def test_b5_cli_save_does_not_depend_on_an_unusable_window_lock(tmp_path, monkeypatch, failure):
+def test_cli_save_preserves_work_when_no_cross_process_lock_is_available(tmp_path, monkeypatch, failure):
     import errno
 
     from nd2wsi import session_lock
@@ -813,12 +813,12 @@ def test_b5_cli_save_does_not_depend_on_an_unusable_window_lock(tmp_path, monkey
     url = f"http://127.0.0.1:{httpd.server_address[1]}/{httpd.token}/s/{sid}/api/annotations"
     try:
         with serving(httpd):
-            code, body = _http_request(url, payload={"items": [{"id": "saved"}]})
+            code, body = _http_request(url, payload={"items": [{"id": "saved"}], "expected_revision": annotation_workspace.revision(sidecar.read_bytes())})
     finally:
         if failure == "unopenable":
             os.chmod(lock, 0o600)
-    assert code == 200, body
-    assert json.loads(sidecar.read_text(encoding="utf-8"))["items"] == [{"id": "saved"}]
+    assert code == 500, body
+    assert json.loads(sidecar.read_text(encoding="utf-8"))["items"] == []
 
 
 def test_b5_cli_write_timeout_is_not_reported_as_window_contention(tmp_path, monkeypatch):
@@ -844,7 +844,7 @@ def test_b5_cli_write_timeout_is_not_reported_as_window_contention(tmp_path, mon
     httpd.registry.slides[sid] = ViewerState({}, attrs, annotations_path=sidecar, source_path=source)
     url = f"http://127.0.0.1:{httpd.server_address[1]}/{httpd.token}/s/{sid}/api/annotations"
     with serving(httpd):
-        code, body = _http_request(url, payload={"items": [{"id": "x"}]})
+        code, body = _http_request(url, payload={"items": [{"id": "x"}], "expected_revision": "missing"})
     assert code == 500 and body["error"].startswith(f"could not save {sidecar.name}")
 
 

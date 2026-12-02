@@ -53,7 +53,14 @@ from .platform_io import (
     windows_allocation_block_bytes,
     windows_available_memory_bytes,
 )
-from .reader import PlaneSelection, PlaneSource, level_shapes, nice_bytes, open_plane
+from .reader import (
+    PlaneSelection,
+    PlaneSource,
+    level_shapes,
+    nice_bytes,
+    open_plane,
+    validate_tile_size,
+)
 from .storage import DEFAULT_STORAGE, StorageBackend
 
 MAX_AUTO_WORKERS = 32  # guards pathological container CPU counts only
@@ -380,6 +387,7 @@ def estimate_store_bytes(
         raise ValueError("SDPC is served directly and does not need a viewing cache")
     if tile is None:
         tile = auto_tile(default_store_path(path), storage)
+    tile = validate_tile_size(tile)
     blocks: list[np.ndarray] = []
     if is_svs(path):
         import tifffile

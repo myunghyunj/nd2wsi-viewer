@@ -7,6 +7,10 @@ on:
         description: Exact 40-character commit SHA to build
         required: true
         type: string
+      native_gui:
+        description: Exercise the DMG in a fresh Agent window (requires an active macOS desktop)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -347,3 +351,50 @@ jobs:
             security delete-keychain "$MACOS_SIGNING_KEYCHAIN" || rm -f "$MACOS_SIGNING_KEYCHAIN"
           fi
           rm -rf "$RUNNER_TEMP/notary" "$RUNNER_TEMP/signing-cert.p12"
+
+  native-gui:
+    if: inputs.native_gui
+    needs: build
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: macos-arm64-release
+          path: dist/macos
+      - name: Fetch disposable real ND2 fixtures
+        run: python3 scripts/fetch_testdata.py --dest "$RUNNER_TEMP/gui-fixtures"
+      - name: Exercise the downloaded app in WKWebView
+        timeout-minutes: 4
+        working-directory: dist/macos
+        shell: bash
+        env:
+          ND2WSI_WINDOW_SESSION_ROOT: ${{ runner.temp }}/gui-sessions
+        run: |
+          shasum -a 256 -c nd2wsi-viewer.dmg.sha256
+          mount_dir=$(mktemp -d "$RUNNER_TEMP/gui-dmg.XXXXXX")
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount_dir" nd2wsi-viewer.dmg
+          trap 'hdiutil detach "$mount_dir"' EXIT
+          "$mount_dir/nd2wsi-viewer.app/Contents/MacOS/nd2wsi-viewer" \
+            --agent-window --gui-smoke "$RUNNER_TEMP/gui-fixtures/example_cell.nd2" \
+            --smoke-report gui-smoke.json 2>&1 | tee gui-smoke.log
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          report = json.loads(Path('gui-smoke.json').read_text())
+          session = report['window_context']
+          assert report['ok'] and report['slide'] and report['bridge'], report
+          assert session['role'] == 'agent' and session['id'], session
+          assert report['native_keyboard']['status'] == 'passed', report['native_keyboard']
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: macos-native-gui-evidence
+          path: dist/macos/gui-smoke.*
+          if-no-files-found: warn

@@ -642,7 +642,7 @@ def test_cli_and_python_nd2svs_export_overwrite_guards_progress_and_cleanup(
     assert fracs[-1] == 1.0
     assert events[-1][1] is True, "1.0 progress must fire strictly after publication"
     assert all(not done for f, done in events[:-1] if f < 1.0)
-    assert not list(tmp_path.glob("*.building-*"))
+    assert not list(tmp_path.glob(".nd2wsi-export-*"))
 
     # 3. Replacing an existing legacy .nd2svs/ directory writes format="nd2wsi-cache/4".
     legacy_dir = tmp_path / "legacy_export.nd2svs"
@@ -706,7 +706,7 @@ def test_cli_and_python_nd2svs_export_overwrite_guards_progress_and_cleanup(
     real_ds = convert_mod._downsample_into
 
     def fail_ds(*args, **kwargs):
-        stagings = list(tmp_path.glob(f".{fail_out.name}.building-*"))
+        stagings = list(tmp_path.glob(".nd2wsi-export-*"))
         assert len(stagings) == 1
         _make_companion(stagings[0], "-journal", False)
         raise RuntimeError("injected export mid-build failure")
@@ -716,7 +716,7 @@ def test_cli_and_python_nd2svs_export_overwrite_guards_progress_and_cleanup(
         with pytest.raises(RuntimeError, match="injected export mid-build failure"):
             convert_mod.convert(slide, fail_out, tile=256, progress=False)
     assert not fail_out.exists()
-    assert not list(tmp_path.glob(f".{fail_out.name}.building-*"))
+    assert not list(tmp_path.glob(".nd2wsi-export-*"))
     assert real_ds is not None
 
     # 6. Post-build TOCTOU FileExistsError preserves raced target and cleans staging DB.
@@ -732,7 +732,7 @@ def test_cli_and_python_nd2svs_export_overwrite_guards_progress_and_cleanup(
         with pytest.raises(FileExistsError):
             convert_mod.convert(slide, toctou_out, tile=256, overwrite=False, progress=False)
     assert toctou_out.read_bytes() == b"created-during-build"
-    assert not list(tmp_path.glob(f".{toctou_out.name}.building-*"))
+    assert not list(tmp_path.glob(".nd2wsi-export-*"))
 
 
 def test_python_convert_overview_direct_sqlite_seq_and_dask_fallback_progress(
@@ -884,3 +884,148 @@ def test_real_nd2_direct_sqlite_overview_matches_directory_pack_bit_for_bit(tmp_
     finally:
         r_dir.close()
         r_pack.close()
+
+
+@pytest.mark.parametrize("use_packer", [False, True])
+def test_public_export_and_managed_build_can_overlap(tmp_path, use_packer):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    import numpy as np
+
+    from nd2wsi.convert import convert, open_store
+    from nd2wsi.storage.zarr_v2 import ZarrV2Storage
+
+    source, pixels = _make_synthetic_svs(tmp_path, shape=(68, 77, 3))
+    other, _ = _make_synthetic_svs(tmp_path, name="other.svs", shape=(65, 72, 3))
+    target = cache_container(other).parent / "portable.nd2svs"
+    started, resume = Event(), Event()
+
+    def pause_once(fraction):
+        if fraction > 0 and not started.is_set():
+            started.set()
+            assert resume.wait(20), "managed conversion did not resume the export"
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        export = pool.submit(
+            convert, source, target, tile=30, on_progress=pause_once, progress=False,
+            storage=ZarrV2Storage() if use_packer else None,
+        )
+        try:
+            assert started.wait(20), "public export did not start"
+            assert ensure_cache(other, tile=32).is_file()
+        finally:
+            resume.set()
+        assert export.result(timeout=20) == target
+    root, _ = open_store(target)
+    try:
+        np.testing.assert_array_equal(root["0"][:], np.moveaxis(pixels, -1, 0))
+    finally:
+        root.close()
+    assert not list(target.parent.glob(".nd2wsi-export-*"))
+
+
+@pytest.mark.parametrize("output", ["directory", "sqlite", "packed"])
+def test_replaced_source_at_publication_preserves_existing_output(tmp_path, monkeypatch, output):
+    import numpy as np
+
+    from nd2wsi import convert_cache
+    from nd2wsi.convert import convert, open_store
+    from nd2wsi.storage.zarr_v2 import ZarrV2Storage
+
+    source, pixels = _make_synthetic_svs(tmp_path, shape=(64, 65, 3))
+    replacement, _ = _make_synthetic_svs(
+        tmp_path, name="replacement.svs", shape=(64, 65, 3), seed=41
+    )
+    dest = tmp_path / ("slide.ome.zarr" if output == "directory" else "slide.nd2svs")
+    options = dict(tile=32, progress=False, storage=ZarrV2Storage() if output == "packed" else None)
+    convert(source, dest, **options)
+    old_attrs = (dest / ".zattrs").read_bytes() if dest.is_dir() else dest.read_bytes()
+    validate = convert_cache._validate_convert_target
+    calls = 0
+
+    def replace_at_final_validation(*args, **kwargs):
+        nonlocal calls
+        validate(*args, **kwargs)
+        calls += 1
+        if calls == 2:
+            os.replace(replacement, source)
+
+    monkeypatch.setattr(convert_cache, "_validate_convert_target", replace_at_final_validation)
+    with pytest.raises(RuntimeError, match="changed while building"):
+        convert(source, dest, overwrite=True, **options)
+    assert calls == 2
+    assert ((dest / ".zattrs").read_bytes() if dest.is_dir() else dest.read_bytes()) == old_attrs
+    assert not list(tmp_path.glob(".nd2wsi-export-*"))
+    root, _ = open_store(dest)
+    try:
+        np.testing.assert_array_equal(root["0"][:], np.moveaxis(pixels, -1, 0))
+    finally:
+        root.store.close()
+
+
+@pytest.mark.parametrize("tile", [0, -1])
+def test_nonpositive_tiles_fail_before_reading_or_creating_output(tmp_path, capsys, tile):
+    from nd2wsi.cli import main
+    from nd2wsi.convert import convert, ensure_cache, estimate_store_bytes
+    from nd2wsi.reader import level_shapes
+
+    source = tmp_path / "unopened.nd2"
+    target = tmp_path / "output.nd2svs"
+    with pytest.raises(SystemExit) as error:
+        main(["convert", str(source), str(target), "--tile", str(tile)])
+    assert error.value.code == 2
+    assert "--tile must be a positive integer" in capsys.readouterr().err
+    for api, args in [
+        (level_shapes, (300, 300)), (convert, (source, target)),
+        (ensure_cache, (source,)), (estimate_store_bytes, (source,)),
+    ]:
+        with pytest.raises(ValueError, match="tile size must be a positive integer"):
+            api(*args, tile=tile)
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("tile,channels", [(30, [0, 1, 2]), (7, [2, 0])])
+def test_custom_pyramid_tile_exports_native_roi(tmp_path, tile, channels):
+    import numpy as np
+    import tifffile
+
+    from nd2wsi.convert import convert, open_store
+    from nd2wsi.render_export import export_roi_tiff
+
+    source, pixels = _make_synthetic_svs(tmp_path, shape=(66, 74, 3))
+    dest = convert(source, tmp_path / "source.nd2svs", tile=tile, progress=False)
+    root, attrs = open_store(dest)
+    roi = tmp_path / "roi.ome.tif"
+    try:
+        export_roi_tiff(root, attrs, roi, 0, 3, 5, 67, 57, channels)
+    finally:
+        root.close()
+    expected = pixels[5:62, 3:70, channels]
+    if len(channels) != 3:
+        expected = np.moveaxis(expected, -1, 0)
+    with tifffile.TiffFile(roi) as tiff:
+        assert tiff.pages[0].tilewidth % 16 == 0
+        np.testing.assert_array_equal(tiff.asarray(), expected)
+
+
+def test_zarr_binds_source_before_reader_opens(tmp_path, monkeypatch):
+    from nd2wsi import convert_cache
+    from nd2wsi.convert import convert
+
+    source, _ = _make_synthetic_svs(tmp_path, shape=(65, 68, 3))
+    replacement, _ = _make_synthetic_svs(
+        tmp_path, name="replacement.svs", shape=(65, 68, 3), seed=93
+    )
+    open_source = convert_cache._open_conversion_source
+
+    def swap_source_then_open(*args, **kwargs):
+        os.replace(replacement, source)
+        return open_source(*args, **kwargs)
+
+    monkeypatch.setattr(convert_cache, "_open_conversion_source", swap_source_then_open)
+    output = tmp_path / "new.ome.zarr"
+    with pytest.raises(RuntimeError, match="changed while building"):
+        convert(source, output, tile=32, progress=False)
+    assert not output.exists()
+    assert not list(tmp_path.glob(".nd2wsi-export-*"))

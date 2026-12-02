@@ -241,7 +241,8 @@ def test_source_reads_every_frame_where_it_belongs(plate_nd2):
         assert [(s["row"], s["col"]) for s in src.sites] == [(0, 0), (0, 1), (1, 0)]
         assert (src.rows, src.cols) == (2, 2)
         assert src.z_home == 0 and src.z_step_um == 5.0
-        assert len(src.times_ms) == T
+        # This fixture provides neither timestamps nor a nominal period.
+        assert src.times_ms == []
         plate = src.attrs["nd2wsi"]["plate"]
         assert plate["T"] == T and plate["P"] == P and plate["Z"] == Z
         assert plate["frameW"] == W and plate["frameH"] == H

@@ -156,11 +156,23 @@ The ruler is honest about its numbers. It counts full-resolution pixels between 
 
 Marks are saved automatically and come back the next time you open the slide, with 50-step undo and redo (`⌘Z` / `⌘⇧Z`, or `Ctrl+Z` / `Ctrl+Y` on Windows). Press `⌘⇧E` (**Export GeoJSON**) to export them as `.geojson`, or choose **Import…** (**Open**) in Annotations to import a QuPath GeoJSON file. Imported marks are added to the existing marks and saved with them. Exporting or importing a native `.annotations.json` file (**Export .json**) saves or replaces the full annotation set.
 
+If two browser tabs or desktop windows edit the same annotations, the first successful save stays on disk. The other window shows the path to a recovery draft. Use **Import…** to reopen that draft. Importing native JSON replaces the annotation list in the current view.
+
+When a different acquisition replaces a file at the same path, the viewer gives the new acquisition a separate annotation file and shows where it kept the previous marks. To reuse those marks, choose **Import…**, select the previous file and confirm the acquisition change. Older annotation files without a source fingerprint retain their existing filename and geometry checks until their next save.
+
 A small green check at the bottom right of the pane, next to the scale bar, means the last change to your marks (including Astromapper regions) or LUTs was auto-saved. Hover over it, or focus it with the keyboard, to see how long ago that was. The check turns grey while a change is waiting to be written, orange when a save failed and will be retried every minute, and red for a conflict with another window, which still needs the recovery notice in Annotations.
 
 GeoJSON uses the matching image's full-resolution pixel coordinates. Points, lines and polylines, polygons with holes, and their multipart forms retain their coordinates and feature metadata through import and export. Coordinates are not scaled, clipped, or aligned. Files without source metadata are labelled **source not verified**: check that the file belongs to the open image. Viewer exports include the source name, dimensions, and frame selection, which are checked when present on import.
 
-QuPath ellipses, geometry collections, and annotations tied to a non-default channel, Z plane, or time point are not supported. Convert ellipses to polygons before export. An invalid or unsupported feature rejects the whole import and leaves the existing marks intact. The import limit is 8 MB, 10,000 features, and 250,000 coordinate points.
+QuPath ellipses, geometry collections, and annotations tied to a non-default channel, Z plane, or time point are not supported. Convert ellipses to polygons before export. An invalid or unsupported feature rejects the whole import and leaves the existing marks intact. The import limit is 8 MB, 10,000 features, and 250,000 coordinate points. In a multiseries stack, older files with an ambiguous series number can be re-exported from their original series.
+
+### Return to a named field of view
+
+In **Annotations → View bookmarks**, enter a name and choose **Save view…** to download a `.view.json` file. Open the matching acquisition in the standard viewer and choose **Restore view…**, or press **Shift+B** with the slide focused. It selects the saved series and T/P/Z plane, then restores the image center, magnification, rotation and flip. Each file holds one named view.
+
+The bookmark records the cache generation. An equivalent rebuilt cache works when the source fingerprint, native image dimensions and pixel calibration match. Bookmarks require the original coordinate system, so a reduced-only overview cannot save or restore them. Exit Compare before restoring. On a time series or Z stack, restoration stops playback and selects the saved plane manually.
+
+To share channel contrast, select **Include LUTs when saving**. After restoring the view, **Apply saved LUTs** recalls the minimum, maximum and gamma for matching, uniquely named channels. Restoring the view alone preserves the open pane's display settings. Channel colours and visibility stay as selected.
 
 <a id="numbered-regions-with-astromap"></a>
 
@@ -198,6 +210,18 @@ coordinates. **Export ZIP with PDF** adds a landscape report with numbered ROI
 views. **Clear all** asks for confirmation (and supports `⌘Z` undo) before removing
 Astromapper regions while keeping ordinary annotations.
 
+**Export measurements CSV** writes one row per checked ROI and channel on the
+current frame. The table includes the displayed ROI number, full-resolution pixel
+bounds, area in pixels and µm² (when calibrated), and mean native intensity before
+LUT or shading correction. All channels are included, even when hidden. The mean
+uses finite pixels only, with their count alongside it. T, P, Z and channel indices
+are zero-based. For a maximum-intensity projection, Z reads `max` and the mean
+describes the projected pixels. The `pixel_support` column identifies the full
+rectangle. In a stitched mosaic, any unacquired gaps contribute their stored
+background fill to the mean. The plate reader's 64 MiB
+per-frame Astromap export limit applies to CSV measurements. A degraded overview requires
+reopening the original acquisition.
+
 ## Cutting out a region
 
 ![A selected fluorescence region with channel controls and the Scale bar + SVG and Scale bar + JPEG buttons](region-closeup.png)
@@ -207,12 +231,12 @@ Press `E` to open the Export panel, choose **Select Region**, and drag a box, or
 | Format | What you get |
 |---|---|
 | ND2 | the original numbers of the selected channels at native resolution (`uint8` / `uint16` non-raster slides), as a new ND2 file |
-| TIFF | the original numbers across all bit depths and export scales, as an OME-TIFF (`.tif`) with OME-XML channel and `µm/px` calibration metadata |
+| TIFF | native-resolution or downsampled OME-TIFF (`.tif`) with 8–32-bit integer or 32/64-bit floating-point samples, channel labels and `µm/px` calibration |
 | PNG or JPEG | a picture of the region exactly as it looks on screen |
 | Scale bar + SVG | a lossless PNG image embedded in an SVG, with an editable vector scale bar and label |
 | Scale bar + JPEG | a high-quality JPEG with the calibrated scale bar and label baked in |
 
-Native-resolution ND2 and OME-TIFF exports preserve source channel values, or decoded RGB for colour slides (when ND2 export is unavailable, such as on `float32` or RGB raster images, **TIFF** becomes the primary data export button). Reduced-resolution TIFF exports resample those values, and lossy source formats cannot recover pre-compression microscope samples. PNG and JPEG apply the current display colours and contrast; use source data for quantitative intensity analysis.
+Native-resolution ND2 and OME-TIFF exports preserve source channel values, or decoded RGB for colour slides (when ND2 export is unavailable, such as on `float32` or RGB raster images, **TIFF** becomes the primary data export button). For 64-bit integer TIFF inputs, the viewer retains the integer samples and offers rendered exports. OME-TIFF has no 64-bit integer pixel type. Reduced-resolution TIFF exports resample source values, and lossy source formats cannot recover pre-compression microscope samples. PNG and JPEG apply the current display colours and contrast; use source data for quantitative intensity analysis.
 
 ### Editable scale bars in Adobe Illustrator
 
@@ -235,6 +259,8 @@ The **Whole Slide** button selects the entire slide. In plate mode, **Full Field
 ![Linked serial sections in immunofluorescence, Masson's trichrome and H&E](compare-serial-sections-linked.png)
 
 From left: immunofluorescence (IF), Masson's trichrome (MT), and H&E serial sections. After manual alignment, **Link scale + frame** moves the three views together.
+
+After placing four matching points on every slide and choosing **Done**, select **Save landmarks** to download the group's alignment as JSON. To restore it, open the same reference and linked acquisitions at the saved scenes and T/P/Z planes, then choose **Load landmarks**. The file preserves the original pixel coordinates, calibrated or relative mapping, orientation and manual nudge. The file records the cache generation. A rebuilt cache can use the fit when its acquisition fingerprint, native dimensions and calibration still match. Overview-only degraded images and older stores without a fingerprint cannot load saved landmarks.
 
 Open two or more slides, press `⌘\`, and choose which slide to compare with the one in front. Then choose **Off**, **Link scale**, or **Link scale + frame**. Link scale matches micrometres per displayed pixel while letting you move each image independently; Link scale + frame also links movement using the alignment. Press `+` in the capsule to add more slides, up to four. Two slides share the screen, three take a column each, and four fill a grid. Physical linking requires valid pixel calibration in every image; incompatible pixel shapes or orientations show a reason instead of claiming equal scale. Zoom percentages may differ between scans because their pixel sizes differ. Here, frame means viewport position, not acquisition T/P/Z indices.
 
@@ -309,6 +335,7 @@ Shortcuts act on the image workspace. Image tools are ignored while typing in a 
 | `M` | measure |
 | `P` | place a pin |
 | `B` | draw a box |
+| `Shift+B` | restore a named view from a bookmark file |
 | `V` | move the selected region |
 | `0` | fit the slide |
 | `I` | pixel values under the cursor |

@@ -156,11 +156,91 @@ def test_agent_trash_blocked_and_window_close_rejects_active_export(source, tmp_
         assert st.busy.closed
 
 
-def test_default_server_keeps_legacy_api_without_revision(source):
-    with _server(source) as (_, _, url):
-        assert "revision" not in _request(url)[1]
-        assert _request(url, {"items": [{"id": "legacy-write"}]})[0] == 200
-        assert _request(url)[1]["items"] == [{"id": "legacy-write"}]
+@pytest.mark.parametrize("modes", [("browser", "browser"), ("native", "browser"), ("browser", "native")])
+def test_browser_and_native_use_one_revision_and_preserve_conflicts(source, tmp_path, monkeypatch, modes):
+    monkeypatch.setenv("ND2WSI_APP_SUPPORT_DIR", str(tmp_path / "app-data"))
+    sessions = [create_window_session("user", tmp_path / "sessions") if mode == "native" else None
+                for mode in modes]
+    try:
+        with _server(source, sessions[0]) as (_, _, a), _server(source, sessions[1]) as (_, _, b):
+            first, second = _request(a)[1], _request(b)[1]
+            assert first["revision"] == second["revision"]
+            # Legacy browser clients can create once without a previous revision.
+            precondition = {"expected_revision": first["revision"]} if sessions[0] is not None else {}
+            assert _request(a, {"items": [{"id": "first"}], **precondition})[0] == 200
+            for expected in ({"expected_revision": second["revision"]}, {}):
+                code, conflict = _request(b, {"items": [{"id": "second"}], **expected})
+                assert code == 409
+                draft = json.loads(Path(conflict["draft_path"]).read_bytes())
+                assert draft["payload"]["items"] == [{"id": "second"}]
+            assert _request(b)[1]["items"] == [{"id": "first"}]
+    finally:
+        for session in sessions:
+            if session is not None:
+                session.mark_closed()
+
+
+def test_replaced_source_has_independent_sidecar_and_rejects_queued_old_edits(tmp_path):
+    from PIL import Image
+
+    from nd2wsi.annotation_workspace import annotation_source
+    from nd2wsi.server import SlideRegistry
+
+    source = tmp_path / "specimen.png"
+    session = create_window_session("user", tmp_path / "sessions")
+    registry = SlideRegistry(window_session=session)
+    workspace = registry.annotation_workspace
+
+    def open_image(value):
+        if source.exists():
+            registry.close_all(immediate=True)
+        replacement = tmp_path / "next.png"
+        Image.new("RGB", (32, 32), (value, value, value)).save(replacement)
+        replacement.replace(source)
+        state = registry.get(registry.add_direct(source))
+        owner = annotation_source(state)
+        return owner, workspace.read_for_source(state.annotations_path, owner)
+
+    try:
+        a, (primary, _, rev_a, _) = open_image(0)
+        b, (unsaved, _, rev_b, _) = open_image(240)
+        assert unsaved == primary and rev_b != rev_a
+        with pytest.raises(AnnotationConflict) as stale:
+            workspace.write(unsaved, {"source": b, "items": [{"id": "stale"}]}, rev_a)
+        attempt = json.loads(stale.value.draft_path.read_bytes())["payload"]
+        assert attempt["source"]["identity"] == a["identity"] and "fingerprint" not in attempt["source"]
+        workspace.write(primary, {"source": a, "items": [{"id": "first"}]}, rev_a)
+        old_bytes = primary.read_bytes()
+        independent, doc, rev_b, previous = workspace.read_for_source(primary, b)
+        assert previous == primary and independent != primary and doc == {}
+        workspace.write(independent, {"source": b, "items": [{"id": "second"}]}, rev_b)
+        assert primary.read_bytes() == old_bytes
+        assert workspace.read_for_source(primary, b)[1]["items"] == [{"id": "second"}]
+        assert workspace.read_for_source(primary, a)[1]["items"] == [{"id": "first"}]
+    finally:
+        registry.close_all(immediate=True)
+        session.mark_closed()
+
+
+def test_portable_source_identity_handles_exfat_while_queued_saves_keep_exact_revision(tmp_path):
+    from nd2wsi.annotation_workspace import annotation_source, source_identity
+    from nd2wsi.cache import quick_fingerprint
+
+    path = tmp_path / "sample.nd2"
+    path.write_bytes(b"sample")
+    attrs = _attrs(path)
+    fp = quick_fingerprint(path)
+    source = annotation_source(ViewerState({}, attrs, manifest={"source": fp}))
+    moved_fp = {**fp, "mtime_ns": fp["mtime_ns"] // 10_000_000 * 10_000_000 + 9 * 3600 * 10**9}
+    moved = annotation_source(ViewerState({}, attrs, manifest={"source": moved_fp}))
+    assert source_identity(source) == source_identity(moved)
+    workspace = AnnotationWorkspace(None)
+    sidecar = tmp_path / "annotations.json"
+    _, _, initial, _ = workspace.read_for_source(sidecar, source)
+    saved = workspace.write(sidecar, {"source": source, "items": [{"id": "keep"}]}, initial)
+    current_path, doc, rev, recovery = workspace.read_for_source(sidecar, moved)
+    assert current_path == sidecar and recovery is None and doc["items"] == [{"id": "keep"}]
+    assert saved != rev
 
 
 @pytest.mark.parametrize("window", [None, "user"], ids=["browser", "window"])

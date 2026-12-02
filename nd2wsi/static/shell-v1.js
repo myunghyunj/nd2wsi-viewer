@@ -807,6 +807,7 @@ function activate(sid) {
   rememberSlide(sid);
   ensureFrame(sid);
   applyFrameLayout();
+  globalThis.Nd2ViewBookmarks?.deliver(sid, readyFrames.has(sid), postToSlide, VIEWPORT_PROTOCOL_VERSION);
   const selected = frames.get(active);
   if (selected?.contentWindow) {
     selected.contentWindow.postMessage({ nd2wsi: "theme-request" }, location.origin);
@@ -847,6 +848,7 @@ function refresh(selectSid, beforeActivate) {
           forgetClosedPane(key);
           nativeGesturePaneScopes.delete(key);
           readyFrames.delete(key);
+          globalThis.Nd2ViewBookmarks?.discard(key);
           shadingStates.delete(key);
           astromapStates.delete(key);
           shadingTokens.delete(key);
@@ -1327,11 +1329,25 @@ function receiveSceneSelected(senderSid, data) {
     const existing = slides.find((s) => s.sid === senderSid);
     if (existing && newName) existing.name = newName;
     readyFrames.delete(senderSid);
+    if (data.bookmark) window.Nd2ViewBookmarks.queue(newSid, data.bookmark);
     frames.get(senderSid)?.contentWindow?.location?.reload?.();
     render();
     return true;
   }
   const oldIndex = slides.findIndex((s) => s.sid === senderSid);
+  const finishRetarget = () => refresh(newSid, () => {
+    if (data.bookmark && slides.some(slide => slide.sid === newSid)) {
+      window.Nd2ViewBookmarks.queue(newSid, data.bookmark);
+    }
+    if (oldIndex >= 0) {
+      const newIdx = slides.findIndex((s) => s.sid === newSid);
+      if (newIdx >= 0 && newIdx !== oldIndex) {
+        const [moved] = slides.splice(newIdx, 1);
+        if (newName) moved.name = newName;
+        slides.splice(Math.min(oldIndex, slides.length), 0, moved);
+      }
+    }
+  });
   if (typeof fetch === "function") {
     closeOverlay()
       .then(() => fetch("api/slides", { cache: "no-store" }))
@@ -1340,16 +1356,6 @@ function receiveSceneSelected(senderSid, data) {
         const listed = Array.isArray(listing?.slides) ? listing.slides : [];
         const hasOld = listed.some((s) => s.sid === senderSid);
         const hasNew = listed.some((s) => s.sid === newSid);
-        const finishRetarget = () => refresh(newSid, () => {
-          if (oldIndex >= 0) {
-            const newIdx = slides.findIndex((s) => s.sid === newSid);
-            if (newIdx >= 0 && newIdx !== oldIndex) {
-              const [moved] = slides.splice(newIdx, 1);
-              if (newName) moved.name = newName;
-              slides.splice(Math.min(oldIndex, slides.length), 0, moved);
-            }
-          }
-        });
         if (hasOld && hasNew) {
           return fetch("api/close", {
             method: "POST",
@@ -1359,7 +1365,7 @@ function receiveSceneSelected(senderSid, data) {
         }
         return finishRetarget();
       })
-      .catch(() => refresh(newSid));
+      .catch(finishRetarget);
   } else {
     closeOverlay();
     if (oldIndex >= 0) {
@@ -1583,6 +1589,7 @@ window.addEventListener("message", (event) => {
     if (!senderSid || !versioned || (event.data.sid && event.data.sid !== senderSid)) return;
     if (!receiveViewportState(event.data, senderSid)) return;
     readyFrames.add(senderSid);
+    if (senderSid === active) globalThis.Nd2ViewBookmarks?.deliver(senderSid, true, postToSlide, VIEWPORT_PROTOCOL_VERSION);
     // iframe load can precede the pane's awaited metadata/LUT initialization.
     // A validated ready message proves its command listener now exists; retry
     // the possibly lost load-time handshake without resetting a live toggle.

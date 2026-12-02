@@ -224,7 +224,7 @@ def _parse_ome_xml(ome_xml: str | None) -> list[dict[str, Any]]:
             magnification = default_magnification
 
         px_unit = pixels.attrib.get("PhysicalSizeXUnit", "µm")
-        py_unit = pixels.attrib.get("PhysicalSizeYUnit", px_unit)
+        py_unit = pixels.attrib.get("PhysicalSizeYUnit", "µm")
         pz_unit = pixels.attrib.get("PhysicalSizeZUnit", "µm")
 
         has_px = "PhysicalSizeX" in pixels.attrib
@@ -518,14 +518,8 @@ def _normalize_dtype(raw_dtype: Any) -> np.dtype:
     dt = np.dtype(raw_dtype).newbyteorder("=")
     if dt == np.dtype(np.bool_):
         return np.dtype(np.uint8)
-    if dt in (np.dtype(np.uint8), np.dtype(np.uint16), np.dtype(np.float32), np.dtype(np.float64)):
+    if np.issubdtype(dt, np.integer) or dt == np.dtype(np.float64):
         return dt
-    if np.issubdtype(dt, np.integer):
-        if dt.itemsize <= 1 and np.issubdtype(dt, np.unsignedinteger):
-            return np.dtype(np.uint8)
-        if dt.itemsize <= 2 and np.issubdtype(dt, np.unsignedinteger):
-            return np.dtype(np.uint16)
-        return np.dtype(np.float32)
     if np.issubdtype(dt, np.floating):
         return np.dtype(np.float32)
     raise NotImplementedError(f"unsupported TIFF pixel dtype {raw_dtype}")
@@ -613,31 +607,15 @@ def _parse_series_axes(
     use_s = has_s and (not has_c or s_dim > 1)
     use_c = has_c and not use_s
     samples_raw = s_dim if use_s else (c_dim if use_c else 1)
-    if use_s:
-        if is_photo_rgb and s_dim in (3, 4):
-            rgb = True
-            n_c = 3
-        elif (
-            s_dim in (3, 4)
-            and axes_norm.endswith("S")
-            and len(ome_chans) <= 1
-            and "nd2wsi ROI from " not in (getattr(page0, "description", "") or "")
-        ):
-            rgb = True
-            n_c = 3
-        else:
-            rgb = False
-            n_c = s_dim
-    elif use_c:
-        if c_dim in (3, 4) and is_photo_rgb and len(ome_chans) <= 1:
-            rgb = True
-            n_c = 3
-        else:
-            rgb = False
-            n_c = c_dim
-    else:
-        rgb = False
-        n_c = 1
+    # ExtraSamples 1/2 is associated/unassociated alpha. An unspecified
+    # fourth sample can carry acquisition data, even in a colour TIFF.
+    extra_samples = tuple(int(v) for v in getattr(page0, "extrasamples", ()))
+    rgb = (
+        is_photo_rgb
+        and (use_s or len(ome_chans) <= 1)
+        and (samples_raw == 3 or (samples_raw == 4 and extra_samples in ((1,), (2,))))
+    )
+    n_c = 3 if rgb else samples_raw
 
     supported_axes = {"T", "Z", "C", "Y", "X", "S"}
     for idx, ax in enumerate(axes_norm):

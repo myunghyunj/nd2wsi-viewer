@@ -398,6 +398,8 @@ def _main(argv: list[str] | None = None) -> int:
 
     command_args = list(sys.argv[1:] if argv is None else argv)
     args = parser.parse_args(command_args)
+    if getattr(args, "tile", None) is not None and args.tile < 1:
+        parser.error("--tile must be a positive integer")
 
     from .czi import collect_czi_info, format_czi_info, is_czi
     from .lif import collect_lif_info, format_lif_info, is_lif

@@ -38,6 +38,15 @@ _OME_SCHEMA = "http://www.openmicroscopy.org/Schemas/OME/2016-06"
 RENDER_STRIP_ROWS = 1024
 
 
+def ome_pixel_type(dtype: Any) -> str:
+    """OME 2016-06 has no pixel type for 64-bit integer samples."""
+    name = np.dtype(dtype).name
+    try:
+        return _OME_DTYPE_NAMES[name]
+    except KeyError:
+        raise ValueError(f"OME-TIFF has no native pixel type for {name}") from None
+
+
 def _render_module() -> Any:
     """Resolve the sibling ``nd2wsi.render`` facade lazily.
 
@@ -179,9 +188,7 @@ def _build_roi_ome_xml(
     col: str | Sequence[str | None] | None = None,
 ) -> str:
     r = _render_module()
-    ome_type = _OME_DTYPE_NAMES.get(np.dtype(dtype).name)
-    if ome_type is None:
-        return summary_description.encode("ascii", "backslashreplace").decode("ascii")
+    ome_type = ome_pixel_type(dtype)
 
     clean_source = r._clean_xml_text(Path(source_name).name or source_name)
     clean_desc = r._clean_xml_text(summary_description)
@@ -288,7 +295,8 @@ def export_roi_tiff(
     source_description = raw_source.encode("ascii", "backslashreplace").decode("ascii")
     lv = r.level_entry(meta["levels"], level)
     level_path = lv["path"]
-    tile = min(int(meta["tile"]), 512)
+    # TIFF tiles must be multiples of 16, independently of the source chunk grid.
+    tile = max(16, min(512, int(meta["tile"])) // 16 * 16)
     dtype = np.dtype(meta["dtype"])
     factor = lv["downsample"]
     # pixels per centimeter at this level; an uncalibrated store gets no
