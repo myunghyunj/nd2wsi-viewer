@@ -227,15 +227,11 @@ def _parse_ome_xml(ome_xml: str | None) -> list[dict[str, Any]]:
         py_unit = pixels.attrib.get("PhysicalSizeYUnit", "µm")
         pz_unit = pixels.attrib.get("PhysicalSizeZUnit", "µm")
 
-        has_px = "PhysicalSizeX" in pixels.attrib
-        has_py = "PhysicalSizeY" in pixels.attrib
-        px_um = _unit_to_um(pixels.attrib.get("PhysicalSizeX"), px_unit) if has_px else None
-        py_um = _unit_to_um(pixels.attrib.get("PhysicalSizeY"), py_unit) if has_py else None
-        if px_um is not None and py_um is None and not has_py:
-            py_um = px_um
-        elif py_um is not None and px_um is None and not has_px:
-            px_um = py_um
-        pixel_size_um = (py_um, px_um) if (px_um is not None and py_um is not None) else None
+        px_um = _unit_to_um(pixels.attrib.get("PhysicalSizeX"), px_unit)
+        py_um = _unit_to_um(pixels.attrib.get("PhysicalSizeY"), py_unit)
+        pixel_size_um = (py_um, px_um) if py_um is not None and px_um is not None else None
+        partial_axes = {axis: value for axis, value in (("x", px_um), ("y", py_um))
+                        if value is not None and pixel_size_um is None}
 
         z_step_um = (
             _unit_to_um(pixels.attrib.get("PhysicalSizeZ"), pz_unit)
@@ -270,6 +266,7 @@ def _parse_ome_xml(ome_xml: str | None) -> list[dict[str, Any]]:
             {
                 "name": (elem.attrib.get("Name") or "").strip() or f"Series {len(images) + 1}",
                 "pixel_size_um": pixel_size_um,
+                **({"axes_um": partial_axes} if partial_axes else {}),
                 "z_step_um": z_step_um,
                 "magnification": magnification,
                 "channels": ch_records,
@@ -538,6 +535,8 @@ class _ParsedSeriesLayout:
     shape: tuple[int, ...]
     dtype: np.dtype
     raw_dtype: np.dtype
+    white_is_zero: bool = False
+    bits_per_sample: int | None = None
 
 
 def _parse_series_axes(
@@ -561,8 +560,10 @@ def _parse_series_axes(
     if "Y" not in axes or "X" not in axes:
         raise NotImplementedError(f"TIFF series lacks spatial Y/X axes (shape={shape}, axes={axes!r})")
 
-    page0 = series.pages[0]
+    first = series.pages[0]
+    page0 = getattr(first, "keyframe", None) or first
     photometric = int(getattr(page0, "photometric", 1))
+    bits_per_sample = getattr(page0, "bitspersample", None)
     is_photo_rgb = photometric in (2, 6)  # RGB or YCbCr
 
     ome_chans = (ome_rec or {}).get("channels") or []
@@ -636,6 +637,8 @@ def _parse_series_axes(
         shape=shape,
         dtype=norm_dt,
         raw_dtype=raw_dt,
+        white_is_zero=photometric == 0 and n_c == 1,
+        bits_per_sample=bits_per_sample if isinstance(bits_per_sample, int) else None,
     )
 
 
@@ -700,6 +703,17 @@ def _resolve_metadata_for_series(
         if tag_px is not None:
             pixel_size_um = tag_px
             cal_source = tag_src
+
+    # OME has per-axis precedence. A calibrated secondary source can supply
+    # a missing axis, even if it disagrees with the axis present in OME.
+    ome_axes = (ome_rec or {}).get("axes_um")
+    if ome_axes:
+        if pixel_size_um is None:
+            cal_source = "ome-xml"
+        else:
+            py, px = pixel_size_um
+            pixel_size_um = ome_axes.get("y", py), ome_axes.get("x", px)
+            cal_source = f"ome-xml + {cal_source}"
 
     if magnification is None:
         for qp in qpi_pages:

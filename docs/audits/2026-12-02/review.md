@@ -4,6 +4,23 @@
 
 ## Follow-up on the working tree
 
+### Second review of the v2.6.13 candidate
+
+Commit [f496fc22](https://github.com/myunghyunj/nd2wsi-viewer/commit/f496fc22ed5569389bb71e8ba84d226d6eec175d) passed its original macOS, Linux and Windows CI checks. A second review reproduced four cases that those checks missed.
+
+| Reproduction | Expected result checked by the new regression tests |
+| --- | --- |
+| A 2×2 ROI in an X-only 2.5 µm/px OME-TIFF reported 25 µm². | Keep four native pixels and their intensities. Leave physical area empty until both pixel spacings are known. Preserve each measured axis on native export. |
+| A compressed WhiteIsZero TIFF exported its native samples with the opposite grayscale tag. | Preserve sample values, bit depth and polarity. An independent decoder must display the exported crop like the source. |
+| A 249,000-point annotation produced a conflict draft too large to reimport. A replacement at the same path could also overwrite the original acquisition dimensions in the draft. | Reopen valid drafts against their original image. Preserve unsupported marks. Check the combined GeoJSON collection before offering a download. |
+| Under fast time changes a click on a still-visible prior plane could be recorded against the newly selected plane. A tab refresh could also interrupt a cross-scene bookmark restore. | Require a draw containing tiles for the requested plane before saving a landmark or bookmark. Restore the saved camera exactly once when its destination scene is active. |
+
+The [TIFF polarity](../../../tests/test_miniswhite.py), [axis calibration](../../../tests/test_ometiff_axis_calibration.py), [annotation](../../../tests/test_annotation_geojson_js.py), [landmark](../../../tests/test_compare_landmark_files_js.py) and [bookmark](../../../tests/test_view_bookmarks_js.py) regressions exercise these cases.
+
+Local Linux validation against the fixes passed 912 targeted tests with 7 skipped. All 8 real ND2 cases passed separately. The source beta fixtures produced 1,024 and 256 µm² for calibrated 64×64 rectangles and an empty physical area for the X-only control. Standalone Chromium could not start in this environment because the host rejected Unix-domain sockets. The candidate still requires hosted browser, Windows and macOS verification.
+
+### Initial audit and fixes
+
 The tables below describe v2.6.12. The follow-up changes correct metadata alignment, integer and logical TIFF pixel values, physical calibration, independent acquisition channels, ND2 timing and cache publication. Browser and native annotation writers now detect conflicting saves and preserve drafts. The scene picker and focused controls retain their keyboard shortcuts. Regression tests cover [quantitative OME-TIFF](../../../tests/test_ometiff_quantitative.py), [independent cache writers](../../../tests/test_remote_cache_lock.py), [annotation revisions](../../../tests/test_window_annotations.py) and [keyboard focus](../../../tests/test_keyboard_integration_js.py).
 
 Users can save a named field of view with optional LUTs, transfer comparison landmarks and export one native-intensity measurement per rectangular ROI and channel. The [user guide](../../user-guide.md) gives the controls and coordinate conventions. The CSV reports the full rectangle, including stored background fill in mosaic gaps.

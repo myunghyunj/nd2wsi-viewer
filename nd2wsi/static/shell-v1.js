@@ -825,7 +825,7 @@ function reloadIfRestoredFromCache(event) {
 }
 window.addEventListener("pageshow", reloadIfRestoredFromCache);
 
-function refresh(selectSid, beforeActivate) {
+function refresh(selectSid, beforeActivate, replacingSid) {
   const seq = (refresh._seq = (refresh._seq || 0) + 1);
   return fetch("api/slides", { cache: "no-store" })
     .then(async (response) => {
@@ -869,7 +869,7 @@ function refresh(selectSid, beforeActivate) {
         if (slides.length < 2) closePairPicker(false);
         else renderPairPicker();
       }
-      if (selectSid && openSids.has(selectSid)) activate(selectSid);
+      if (selectSid && openSids.has(selectSid) && (!replacingSid || active === replacingSid)) activate(selectSid);
       else if (!slides.some((slide) => slide.sid === active)) {
         activate(slides.length ? slides[slides.length - 1].sid : null);
       } else {
@@ -1001,6 +1001,7 @@ async function closeTab(sid) {
     if (!response.ok || data.error || data.ok !== true) {
       throw new Error(data.error || `HTTP ${response.status}`);
     }
+    globalThis.Nd2ViewBookmarks?.discard(sid);
     if (api?.close_translucent_viewer) {
       await Promise.resolve(api.close_translucent_viewer(sid)).catch(() => {});
     }
@@ -1335,10 +1336,7 @@ function receiveSceneSelected(senderSid, data) {
     return true;
   }
   const oldIndex = slides.findIndex((s) => s.sid === senderSid);
-  const finishRetarget = () => refresh(newSid, () => {
-    if (data.bookmark && slides.some(slide => slide.sid === newSid)) {
-      window.Nd2ViewBookmarks.queue(newSid, data.bookmark);
-    }
+  const reorderTarget = () => {
     if (oldIndex >= 0) {
       const newIdx = slides.findIndex((s) => s.sid === newSid);
       if (newIdx >= 0 && newIdx !== oldIndex) {
@@ -1347,32 +1345,44 @@ function receiveSceneSelected(senderSid, data) {
         slides.splice(Math.min(oldIndex, slides.length), 0, moved);
       }
     }
-  });
-  if (typeof fetch === "function") {
-    closeOverlay()
-      .then(() => fetch("api/slides", { cache: "no-store" }))
-      .then((res) => (res && res.ok ? res.json() : null))
-      .then((listing) => {
-        const listed = Array.isArray(listing?.slides) ? listing.slides : [];
-        const hasOld = listed.some((s) => s.sid === senderSid);
-        const hasNew = listed.some((s) => s.sid === newSid);
-        if (hasOld && hasNew) {
-          return fetch("api/close", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ sid: senderSid }),
-          }).catch(() => {}).then(finishRetarget);
-        }
-        return finishRetarget();
-      })
-      .catch(finishRetarget);
-  } else {
+  };
+  if (typeof fetch !== "function") {
     closeOverlay();
     if (oldIndex >= 0) {
       slides[oldIndex] = { ...slides[oldIndex], sid: newSid, name: newName || slides[oldIndex].name };
     }
+    if (data.bookmark) window.Nd2ViewBookmarks.queue(newSid, data.bookmark);
     activate(newSid);
+    return true;
   }
+  const retarget = async () => {
+    await closeOverlay();
+    const response = await fetch("api/slides", { cache: "no-store" });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const listed = (await response.json()).slides;
+    if (!Array.isArray(listed) || !listed.some((s) => s.sid === newSid)) {
+      throw new Error("The selected scene is no longer open.");
+    }
+    if (listed.some((s) => s.sid === senderSid)) {
+      const closed = await fetch("api/close", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sid: senderSid }),
+      });
+      if (!closed.ok) {
+        const detail = await closed.json().catch(() => ({}));
+        throw new Error(detail.error || `HTTP ${closed.status}`);
+      }
+    }
+    // A newer slide list may supersede this refresh, but the camera belongs
+    // to the destination until it is both selected and ready.
+    if (data.bookmark) window.Nd2ViewBookmarks.queue(newSid, data.bookmark);
+    await refresh(newSid, reorderTarget, senderSid);
+  };
+  retarget().catch((error) => {
+    postToSlide(senderSid, { nd2wsi: "scene-select-rejected", version: VIEWPORT_PROTOCOL_VERSION, sid: senderSid });
+    showError("Could not switch series: " + error.message);
+  });
   return true;
 }
 

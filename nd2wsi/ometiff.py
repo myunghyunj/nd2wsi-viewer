@@ -23,6 +23,7 @@ from .ometiff_levels import (  # noqa: F401
     _MEMO_BAND_ROWS,
     UNTILED_EAGER_MAX_BYTES,
     UNTILED_MAX_PIXELS,
+    _apply_tiff_photometric,
     _box_mean_axes,
     _build_direct_plane_attrs,
     _build_tiled_pyramid_levels,
@@ -221,6 +222,9 @@ def open_direct(
             tf, base_series, layout, ome_rec, series_index=series
         )
 
+        partial_axes = (ome_rec or {}).get("axes_um") if pixel_size_um is None else None
+        calibration_note = ("only one spatial axis is calibrated in TIFF metadata; area is in pixels"
+                            if partial_axes else "no physical pixel calibration in TIFF metadata; measurements are in pixels")
         H, W = layout.height, layout.width
         shapes = level_shapes(H, W, tile)
         life = _Lifecycle()
@@ -266,7 +270,7 @@ def open_direct(
                 f"served directly from tiled TIFF ({len(embedded)} embedded level(s), {W} x {H})"
             ]
             if not pixel_size_um:
-                notes.append("no physical pixel calibration in TIFF metadata; measurements are in pixels")
+                notes.append(calibration_note)
 
             selection_meta: dict[str, Any] = {"p": series} if series > 0 or len(grouped) > 1 else {}
             attrs = _build_direct_plane_attrs(
@@ -278,6 +282,7 @@ def open_direct(
                 notes=notes,
                 magnification=magnification,
                 cal_source=cal_source,
+                partial_axes=partial_axes,
                 shapes=shapes,
                 tile=tile,
                 windows=windows,
@@ -354,9 +359,7 @@ def open_direct(
                 if layout.n_z > 1:
                     notes.append(f"series has {layout.n_z} Z planes; showing plane z={z_sel}")
                 if not pixel_size_um:
-                    notes.append(
-                        "no physical pixel calibration in TIFF metadata; measurements are in pixels"
-                    )
+                    notes.append(calibration_note)
                 attrs = _build_direct_plane_attrs(
                     layout=layout,
                     channels=channels,
@@ -366,6 +369,7 @@ def open_direct(
                     notes=notes,
                     magnification=magnification,
                     cal_source=cal_source,
+                    partial_axes=partial_axes,
                     shapes=shapes,
                     tile=tile,
                     windows=windows,
@@ -410,7 +414,7 @@ def open_direct(
         if layout.n_z > 1:
             notes.append(f"series has {layout.n_z} Z planes; showing plane z={z_sel}")
         if not pixel_size_um:
-            notes.append("no physical pixel calibration in TIFF metadata; measurements are in pixels")
+            notes.append(calibration_note)
 
         attrs = _build_direct_plane_attrs(
             layout=layout,
@@ -421,6 +425,7 @@ def open_direct(
             notes=notes,
             magnification=magnification,
             cal_source=cal_source,
+            partial_axes=partial_axes,
             shapes=shapes,
             tile=tile,
             windows=windows,
@@ -498,8 +503,10 @@ class OmeTiffStackSource(_BaseInteractiveStackSource):
 
             self._finalize_stack_attrs(
                 source_label="TIFF",
+                partial_axes=(ome_rec or {}).get("axes_um") if self.pixel_size_um is None else None,
                 include_selection_p=self.series_index > 0 or len(grouped) > 1,
             )
+            _apply_tiff_photometric(self.attrs, self._layout)
         except BaseException:
             self._tf.close()
             raise
@@ -552,6 +559,7 @@ def collect_ometiff_info(path: str | Path) -> dict[str, Any]:
             "tiled": bool(getattr(p0, "is_tiled", False)),
             "pyramid_levels": len(level_objs),
             "pixel_size_um": list(px_um) if px_um else None,
+            **({"axes_um": ome0["axes_um"]} if px_um is None and (ome0 or {}).get("axes_um") else {}),
             "z_step_um": z_step_um,
             "calibration_source": cal_src,
             "magnification": mag,

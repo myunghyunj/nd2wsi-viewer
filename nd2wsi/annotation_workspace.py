@@ -9,6 +9,7 @@ import errno
 import hashlib
 import json
 import os
+import re
 import stat
 import sys
 import time
@@ -189,7 +190,7 @@ def _source_revision(version: str, source: dict) -> str:
     identity = source_identity(source)
     if identity is None:
         return version
-    return f"{version}@{identity}:{source['fingerprint']['mtime_ns']}"
+    return f"{version}@{identity}:{source['fingerprint']['mtime_ns']}:{source['width']}x{source['height']}"
 
 
 class AnnotationWorkspace:
@@ -277,11 +278,12 @@ class AnnotationWorkspace:
                         # The server fills source metadata from the open image. If
                         # that image changed after GET, label the attempt with
                         # its original identity instead of the replacement's.
-                        expected_source = expected.rsplit("@", 1)[1].split(":", 1)[0]
-                        if expected_source != source_identity(payload["source"]):
-                            original = {**payload["source"], "identity": expected_source}
-                            original.pop("fingerprint", None)
-                            attempted = {**payload, "source": original}
+                        owner = expected.rsplit("@", 1)[1].split(":", 2)
+                        if owner[0] != source_identity(payload["source"]):
+                            original = {"name": payload["source"]["name"], "identity": owner[0]}
+                            if len(owner) == 3 and (shape := re.fullmatch(r"([0-9]{1,18})x([0-9]{1,18})", owner[2])):
+                                original["width"], original["height"] = map(int, shape.groups())
+                            attempted = {**payload, "source": original, "calibration": {"status": "unknown"}}
                     _atomic_write(draft, json.dumps({
                         "format": "nd2wsi-annotation-conflict/1",
                         "window": self.session.as_dict() if self.session is not None else {"role": "browser"},
@@ -292,7 +294,7 @@ class AnnotationWorkspace:
                         "current_revision": current,
                         "payload": attempted,
                         "auto_merge": False,
-                    }, indent=1, allow_nan=False).encode("utf-8"))
+                    }, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8", "backslashreplace"))
                 except (OSError, TypeError, ValueError) as exc:
                     draft = None
                     draft_error = str(exc)

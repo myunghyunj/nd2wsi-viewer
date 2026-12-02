@@ -29,7 +29,7 @@ const state={info,viewer:{viewport},plate:frame,viewportRelay:{}};
 const win={Nd2ViewBookmarks:api,Nd2LutTransfer:require(path.join(root,'lut-transfer-v1.js'))};win.parent={};
 const lutCalls=[];const c=vm.createContext({window:win,state,Date,JSON,setTimeout,$:el,showToast(){},applyLuts:{flush(){lutCalls.push('flush');}},
   safeFilenamePart:x=>x,activeFrameParams:()=>({...frame}),activeFrameContext:()=>({key:'frame-'+frame.p+frame.t+frame.z}),
-  spatialImageReady:()=>true,normalizedRotation:x=>x,
+  frameImageReady:()=>true,normalizedRotation:x=>x,
   OpenSeadragon:{Point:function(x,y){this.x=x;this.y=y;}},
   downloadJsonFile:(data,name)=>downloads.push({data:JSON.parse(JSON.stringify(data)),name}),
   pausePlatePlayback:()=>calls.push(['pause']),
@@ -131,3 +131,71 @@ vm.runInContext(fn(app,'async function selectScene(', 'function renderScenePicke
     assert out["requests"] == ["api/select-scene", "/s/new/api/info"] * 2
     assert out["forwarded"] == "second scene"
     assert out["delivered"] == [["restore-bookmark", "new", "second scene", 2]]
+
+
+def test_scene_restore_survives_overlapping_refresh_and_respects_later_tab_selection():
+    script = r"""
+const fs = require("fs"), path = require("path"), root = process.argv[1];
+const shell = fs.readFileSync(path.join(root,"shell-v1.js"),"utf8");
+const bookmarks = require(path.join(root,"view-bookmarks-v1.js"));
+(async () => {
+const cut = (source, start, end) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
+const refresh = cut(shell, "function refresh(", "function openMany(");
+const receive = cut(shell, "function receiveSceneSelected(", "function orientationShortcut(");
+const saved = {format:"nd2wsi-view-bookmark/1", name:"saved", sourceIdentity:"a", generation:"g", seriesIndex:1,
+  coordinateSpace:"level-0-pixels", pixelSizeUm:null, width:8, height:8, plane:{t:0,p:0,z:0},
+  center:[2,2], zoom:3, rotation:90, flipped:true};
+
+async function scenario(action) {
+  const pending = [], selected = [], delivered = [], errors = [], rejections = [];
+  const fetch = async (url, options) => {
+    if (url === "api/close") return {ok:action !== "refused", status:400, json:async()=>({error:"Export in progress"})};
+    return new Promise(resolve => pending.push(resolve));
+  };
+  const waitForFetch = async () => {
+    for (let n=0; !pending.length && n<30; n++) await Promise.resolve();
+    if (!pending.length) throw new Error("Expected a pending slide list request");
+    return pending.shift();
+  };
+  const response = (...sids) => ({ok:true,json:async()=>({slides:sids.map(sid=>({sid}))})});
+  const shellApi = Function("fetch","window","record","postToSlide","showError", `
+    let active="old", slides=[{sid:"old"},{sid:"other"}];
+    const frames=new Map(), quitPreparation=false, compare={mru:[]}, pairPicker={open:false}, VIEWPORT_PROTOCOL_VERSION=2;
+    const activate=sid=>{active=sid;record(sid)};
+    const broadcastTabShortcutState=()=>{}, applyFrameLayout=()=>{}, updateCompareControls=()=>{}, render=()=>{};
+    ${refresh}
+    ${receive}
+    return {receiveSceneSelected,refresh,activate};
+  `)(fetch,{Nd2ViewBookmarks:bookmarks},sid=>{
+    selected.push(sid);
+    bookmarks.deliver(sid,true,(target,message)=>{delivered.push(message.bookmark.name);return true},2);
+  },(sid,message)=>rejections.push([sid,message.nd2wsi]),message=>errors.push(message));
+  bookmarks.discard("dest");
+  shellApi.receiveSceneSelected("old",{sid:"dest",bookmark:saved});
+  (await waitForFetch())(response("old","dest","other"));
+  if (action !== "refused") {
+    const first = await waitForFetch();
+    if (action === "superseded") {
+      const other = shellApi.refresh("other");
+      (await waitForFetch())(response("dest","other"));
+      await other;
+    } else {
+      shellApi.activate("other");
+    }
+    first(response("dest","other"));
+  }
+  for (let n=0;n<30;n++) await Promise.resolve();
+  const before = [...selected];
+  shellApi.activate("dest"); shellApi.activate("dest");
+  return {before, delivered, rejections, errors};
+}
+const results={}; for (const name of ["superseded","changed_tab","refused"]) results[name]=await scenario(name); return results;
+})().then(out => console.log(JSON.stringify(out))).catch(err => {console.error(err);process.exit(1);});
+"""
+    results = json.loads(run_node(script, STATIC, check=True).stdout)
+    for action in ("superseded", "changed_tab"):
+        assert results[action] == {"before": ["other"], "delivered": ["saved"], "rejections": [], "errors": []}
+    assert results["refused"] == {
+        "before": [], "delivered": [], "rejections": [["old", "scene-select-rejected"]],
+        "errors": ["Could not switch series: Export in progress"],
+    }

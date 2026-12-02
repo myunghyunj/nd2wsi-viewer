@@ -228,19 +228,11 @@ def _build_roi_ome_xml(
             )
         ch_xml = "".join(ch_parts)
 
-    phys_xml = ""
-    if (
-        px_um is not None
-        and py_um is not None
-        and math.isfinite(px_um)
-        and math.isfinite(py_um)
-        and px_um > 0
-        and py_um > 0
-    ):
-        phys_xml = (
-            f' PhysicalSizeX="{px_um!r}" PhysicalSizeXUnit="µm"'
-            f' PhysicalSizeY="{py_um!r}" PhysicalSizeYUnit="µm"'
-        )
+    phys_xml = "".join(
+        f' PhysicalSize{axis}="{size!r}" PhysicalSize{axis}Unit="µm"'
+        for axis, size in (("X", px_um), ("Y", py_um))
+        if size is not None and math.isfinite(size) and size > 0
+    )
 
     if not rgb and len(channels) > 1:
         tiffdata_xml = "".join(
@@ -297,27 +289,30 @@ def export_roi_tiff(
     level_path = lv["path"]
     # TIFF tiles must be multiples of 16, independently of the source chunk grid.
     tile = max(16, min(512, int(meta["tile"])) // 16 * 16)
-    dtype = np.dtype(meta["dtype"]).newbyteorder("<")
+    sample_dtype = np.dtype(meta["dtype"]).newbyteorder("<")
+    bits = meta.get("tiff_bits_per_sample")
+    dtype = np.dtype(bool) if bits == 1 else sample_dtype
+    packed_samples = bits is not None and 1 < bits < dtype.itemsize * 8
     factor = lv["downsample"]
-    # pixels per centimeter at this level; an uncalibrated store gets no
-    # resolution tags at all rather than tags built from an invented value
-    px_um: float | None = None
-    py_um: float | None = None
-    res_kw: dict[str, Any] = {}
-    if meta.get("pixel_size_um") and factor and factor > 0:
+    # OME allows independent axes, while TIFF physical resolution needs a pair.
+    partial = (meta.get("calibration") or {}).get("axes_um") or {}
+    sizes = meta.get("pixel_size_um") or (partial.get("y"), partial.get("x"))
+
+    def level_pixel_size(value):
         try:
-            py, px = meta["pixel_size_um"]
-            cand_px = float(px) * factor
-            cand_py = float(py) * factor
-            if math.isfinite(cand_px) and math.isfinite(cand_py) and cand_px > 0 and cand_py > 0:
-                px_um = cand_px
-                py_um = cand_py
-                res_kw = {
-                    "resolution": (1e4 / px_um, 1e4 / py_um),
-                    "resolutionunit": "CENTIMETER",
-                }
-        except (TypeError, ValueError):
-            pass
+            size = float(value) * factor
+        except (TypeError, ValueError, OverflowError):
+            return None
+        return size if math.isfinite(size) and size > 0 else None
+
+    try:
+        py, px = sizes
+    except (TypeError, ValueError):
+        py = px = None
+    py_um, px_um = level_pixel_size(py), level_pixel_size(px)
+    res_kw: dict[str, Any] = {}
+    if px_um is not None and py_um is not None:
+        res_kw = {"resolution": (1e4 / px_um, 1e4 / py_um), "resolutionunit": "CENTIMETER"}
 
     ny = -(-h // tile)
     nx = -(-w // tile)
@@ -325,7 +320,7 @@ def export_roi_tiff(
     total_tiles = ny * nx * (1 if rgb else len(channels))
     completed_tiles = 0
 
-    def counted(it: Iterator[np.ndarray]) -> Iterator[np.ndarray]:
+    def counted(it: Iterator[np.ndarray]) -> Iterator[np.ndarray | bytes]:
         nonlocal completed_tiles
         for block in it:
             completed_tiles += 1
@@ -334,9 +329,19 @@ def export_roi_tiff(
             # tifffile compares NumPy dtype characters on iterator tiles. C
             # long and int can both be 32 bits on Windows with different chars.
             # Give it the declared dtype, permitting only byte-order/ABI aliases.
-            if not np.can_cast(block.dtype, dtype, casting="equiv"):
+            if not np.can_cast(block.dtype, sample_dtype, casting="equiv"):
                 raise ValueError(f"ROI tile dtype {block.dtype} differs from the declared {dtype}")
-            yield np.asarray(block, dtype=dtype)
+            if bits == 1 and np.any(block > 1):
+                raise ValueError("Bilevel ROI contains samples outside {0, 1}")
+            if packed_samples:
+                # TIFF scanlines start on byte boundaries; partial-byte samples
+                # are packed most significant bit first regardless of byte order.
+                big = np.ascontiguousarray(block, dtype=dtype.newbyteorder(">"))
+                octets = big.view(np.uint8).reshape(*big.shape, dtype.itemsize)
+                planes = np.unpackbits(octets, axis=-1)[..., -bits:]
+                yield np.packbits(planes.reshape(big.shape[0], -1), axis=1).tobytes()
+            else:
+                yield np.asarray(block, dtype=dtype)
 
     summary = (
         f"nd2wsi ROI from {source_description} level {level} "
@@ -375,12 +380,14 @@ def export_roi_tiff(
                     "shape": (h, w),
                     "dtype": dtype,
                     "tile": (tile, tile),
-                    "photometric": "minisblack",
+                    "photometric": "miniswhite" if meta.get("white_is_zero") else "minisblack",
                     "contiguous": False,
                     **res_kw,
                     "compression": "zlib",
                     "metadata": None,
                 }
+                if packed_samples:
+                    page_kw.update(bitspersample=bits, compression=None)
                 if out_idx == 0:
                     page_kw["description"] = ome_description
                 tw.write(
@@ -446,7 +453,8 @@ def export_roi_rendered(
         th = min(strip_rows, h - y0)
         region = read_region(root, lv["path"], x, y + y0, w, th)
         canvas[y0 : y0 + th] = composite_fn(
-            region, channels, windows, colors, meta["rgb"], gammas
+            region, channels, windows, colors, meta["rgb"], gammas,
+            white_is_zero=meta.get("white_is_zero", False),
         )
     if bar is not None:
         from PIL import Image

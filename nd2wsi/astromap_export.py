@@ -181,6 +181,7 @@ class AstromapPlan:
                                 block, list(range(len(self.channels))),
                                 [windows[c] for c in self.channels], [colors[c] for c in self.channels],
                                 False, [gammas[c] for c in self.channels],
+                                white_is_zero=self.attrs["nd2wsi"].get("white_is_zero", False),
                             )
                         source_tile = Image.fromarray(pixels)
                         w = float(source_tile.width)

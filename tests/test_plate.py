@@ -538,12 +538,14 @@ def test_open_or_convert_skips_the_cache_for_plates(plate_nd2):
 
 
 def _wait_full(source, timeout=20.0):
-    t0 = time.time()
-    while time.time() - t0 < timeout:
+    deadline = time.monotonic() + timeout
+    while True:
         if source.store is not None and source.store.count() >= source.store.total:
             return True
-        time.sleep(0.05)
-    return False
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        time.sleep(min(0.05, remaining))
 
 
 def test_store_fills_in_the_background_and_serves_the_second_open(plate_nd2, monkeypatch):

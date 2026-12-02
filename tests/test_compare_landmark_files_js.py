@@ -24,7 +24,7 @@ def test_pane_exports_only_current_native_plane_and_full_resolution_identity():
     result = run_node("""
       const window={}, state={info:{source_identity:'f',generation:'g',seriesIndex:2,
         width:120,height:99,pixelSizeUm:[2,0.75],selection:{t:3,p:4,z:'max'}}};
-      const activeFrameParams=()=>({t:5,p:0,z:6}), spatialImageReady=()=>true;
+      const activeFrameParams=()=>({t:5,p:0,z:6}), frameImageReady=()=>true;
     """ + capture + """
       const native=window.nd2CompareLandmarkSource();
       state.plate={}; const plate=window.nd2CompareLandmarkSource();
@@ -147,3 +147,70 @@ def test_swapped_noisy_fit_round_trips_in_its_original_fitting_direction():
         Object.keys(before).every(k=>Math.abs(before[k]-after[k])<1e-10)});
     """)
     assert result == {"inverse": True, "same": True}
+
+
+def test_unpainted_or_wrong_plane_cannot_start_collect_or_commit_local_landmarks():
+    result = run("""
+      const pane = frames.get("b").contentWindow;
+      let key = null;
+      pane.nd2DisplayedFrameKey=()=>key;
+      pane.nd2CompareLandmarkSource=()=>null;
+      startLandmarks();
+      const startedPending=compare.landmark.active;
+      key="b:t0";startLandmarks();
+      const edit=compare.landmark.edit;
+      putLandmarks("a",squarePoints);putLandmarks("c",squarePoints);
+      key=null;putLandmarks("b",squarePoints);
+      const ignoredPending=edit.pairs.get("b").landmarks.length===0;
+      key="b:t1";putLandmarks("b",squarePoints);
+      const ignoredChanged=edit.pairs.get("b").landmarks.length===0;
+      key="b:t0";putLandmarks("b",squarePoints);
+      const canCommit=landmarkCommitReady(edit);
+      key=null;
+      const rejected=!commitLandmarkEdit(edit.editId);
+      ({startedPending,ignoredPending,ignoredChanged,canCommit,rejected});
+    """)
+    assert result == {"startedPending": False, "ignoredPending": True, "ignoredChanged": True,
+                      "canCommit": True, "rejected": True}
+
+
+def test_landmarks_and_bookmarks_require_the_requested_plane_to_paint():
+    script = r"""
+const fs=require("fs"),path=require("path"),root=process.argv[1];
+const app=fs.readFileSync(path.join(root,"app.js"),"utf8");
+const geometry=require(path.join(root,"viewer-geometry-v1.js"));
+const fn=(start,end)=>app.slice(app.indexOf(start),app.indexOf(end,app.indexOf(start))).trim();
+const item={reset(){},getFullyLoaded:()=>true},gate=geometry.createTileRefreshGate({getItem:()=>item});
+const state={tileRefreshGate:gate,info:{source_identity:"a",generation:"g",width:16,height:16},plate:{t:0},
+  viewer:{viewport:{},world:{getItemCount:()=>1}},viewportRelay:{},landmark:{active:true,points:[],needed:4,frameKey:"0"}};
+const win={},toasts=[],phrase=()=>"t="+state.plate.t+"&p=0&z=0";
+const params=()=>({t:state.plate.t,p:0,z:0});
+const pane=Function("window","state","activeFrameContext","activeFrameParams","tileQuery","spatialPaneReady","showToast",
+  fn("function spatialImageReady()","function spatialPaneReady()")+"\n"+
+  fn("window.nd2DisplayedFrameKey =","// Copy display state")+"\n"+
+  fn("function placeLandmark(","function undoLandmark()")+"\nreturn {frameImageReady,placeLandmark};"
+)(win,state,()=>({key:String(state.plate.t)}),params,phrase,()=>true,m=>toasts.push(m));
+const save={},name={value:"test"},status=[],captures=[];
+const doc={"bookmark-name":name,"bookmark-save":save,"bookmark-include-luts":{checked:false}};
+win.Nd2ViewBookmarks={capture:()=>{captures.push(state.plate.t);return {name:"test"}}};
+const saveSrc=fn("function wireViewBookmarks()",'  $("bookmark-apply-luts").onclick')+"\n}\nwireViewBookmarks();";
+Function("window","state","$","frameImageReady","activeFrameParams","safeFilenamePart","downloadJsonFile","bookmarkStatus",
+  saveSrc)(win,state,id=>doc[id],pane.frameImageReady,params,x=>x,()=>{},m=>status.push(m));
+const draw=()=>gate.onTiledImageDrawn({tiledImage:item,tiles:[{getUrl:()=>"/tile?"+gate.getActiveQuery()}]});
+gate.resetState(phrase(),{painted:false});
+const beforeFirst=win.nd2DisplayedFrameKey();draw();const original=win.nd2DisplayedFrameKey();
+state.plate.t=1;gate.request(phrase());state.plate.t=2;gate.request(phrase());
+const pending=[gate.getActiveQuery(),pane.frameImageReady(),win.nd2DisplayedFrameKey(),win.nd2CompareLandmarkSource()];
+pane.placeLandmark({x:10,y:10});save.onclick();draw();
+const afterFirst=[gate.getActiveQuery(),pane.frameImageReady(),win.nd2DisplayedFrameKey()];draw();
+const painted=[pane.frameImageReady(),win.nd2DisplayedFrameKey(),win.nd2CompareLandmarkSource().plane];
+pane.placeLandmark({x:10,y:10});save.onclick();
+console.log(JSON.stringify({beforeFirst,original,pending,afterFirst,painted,retained:state.landmark.points.length,guarded:toasts.length,captures,status}));
+"""
+    out = json.loads(run_node(script, STATIC, check=True).stdout)
+    assert out["beforeFirst"] is None and out["original"] == "0"
+    assert out["pending"] == ["t=1&p=0&z=0", False, None, None]
+    assert out["afterFirst"] == ["t=2&p=0&z=0", False, None]
+    assert out["painted"] == [True, "2", [2, 0, 0]]
+    assert out["retained"] == 0 and out["guarded"] == 2
+    assert out["captures"] == [2] and "finish drawing" in out["status"][0]

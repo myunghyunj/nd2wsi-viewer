@@ -157,4 +157,8 @@ def test_bilevel_mask_preserves_numeric_zero_and_one(tmp_path, tile):
     with open_slide(source) as (root, attrs):
         np.testing.assert_array_equal(root["0"][0, :, :], values.astype("uint8"), strict=True)
         render.export_roi_tiff(root, attrs, output, 0, 0, 0, 32, 32, [0])
-    np.testing.assert_array_equal(tifffile.imread(output), values.astype("uint8"), strict=True)
+    with tifffile.TiffFile(source) as original, tifffile.TiffFile(output) as exported:
+        src_page, roi_page = original.pages[0], exported.pages[0]
+        assert roi_page.bitspersample == src_page.bitspersample == 1
+        assert roi_page.photometric == src_page.photometric
+        np.testing.assert_array_equal(roi_page.asarray(), values, strict=True)

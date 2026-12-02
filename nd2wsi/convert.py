@@ -292,11 +292,14 @@ def build_group_attrs(
     windows: list[dict[str, float]],
     start_level: int = 0,
     ngff_version: str = NGFF_VERSION,
+    *,
+    partial_axes: dict[str, float] | None = None,
 ) -> dict[str, Any]:
     """``start_level`` names the first stored level: an overview store keeps
     levels 1..n and must say so rather than pretend to hold a level 0."""
     calibrated = src.pixel_size_um is not None
-    py, px = src.pixel_size_um if calibrated else (1.0, 1.0)
+    axes_um = partial_axes or {}
+    py, px = src.pixel_size_um if calibrated else (axes_um.get("y", 1.0), axes_um.get("x", 1.0))
     datasets = []
     for k, (h, w) in enumerate(shapes, start=start_level):
         factor = 2**k
@@ -316,8 +319,8 @@ def build_group_attrs(
             "name": Path(src.source_name).name,
             "axes": [
                 {"name": "c", "type": "channel"},
-                {"name": "y", "type": "space", **({"unit": "micrometer"} if calibrated else {})},
-                {"name": "x", "type": "space", **({"unit": "micrometer"} if calibrated else {})},
+                {"name": "y", "type": "space", **({"unit": "micrometer"} if calibrated or "y" in axes_um else {})},
+                {"name": "x", "type": "space", **({"unit": "micrometer"} if calibrated or "x" in axes_um else {})},
             ],
             "datasets": datasets,
             "type": "2x2 local mean",
@@ -345,7 +348,8 @@ def build_group_attrs(
         "source": Path(src.source_name).name,
         "pixel_size_um": [py, px] if calibrated else None,
         "calibration": {
-            "status": "calibrated" if calibrated else "unknown",
+            "status": "calibrated" if calibrated else "partial" if axes_um else "unknown",
+            **({"axes_um": axes_um} if axes_um else {}),
             "source": src.calibration_source,
         },
         "dtype": str(src.dtype),

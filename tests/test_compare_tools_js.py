@@ -70,6 +70,9 @@ function $(id) {
 const originalPair = {mode: 'physical', transform: {a:1,b:0,c:0,d:1,tx:10,ty:20},
   orientation: {a:0,b:1,c:1,d:0,tx:0,ty:0}, landmarks: [{x:3,y:4}]};
 const frames = new Map([['a', $('frame-a')], ['b', $('frame-b')]]);
+for (const [sid, frame] of frames) {
+  frame.contentWindow = {nd2DisplayedFrameKey: () => 'frame-' + sid, postMessage() {}, focus() {}};
+}
 const context = vm.createContext({
   $, document, calls, styleValues, frames, active: 'a', MAX_GROUP: 4,
   pairPicker:{open:false},quitPreparation:null,

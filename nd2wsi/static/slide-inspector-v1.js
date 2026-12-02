@@ -26,11 +26,18 @@
 
   function calibrationLabel(data, rawValueLabel) {
     const ps = calibratedPixelSize(data);
-    if (!ps || !ps.every(Number.isFinite)) return "Unknown";
     const calibration = data && typeof data.calibration === "object" ? data.calibration : {};
-    const source = calibration.source || data.calibration_source;
+    const source = calibration.source || (data && data.calibration_source);
     const fmt = typeof rawValueLabel === "function" ? rawValueLabel : String;
-    const value = fmt(ps[1]) + " × " + fmt(ps[0]) + " µm/px";
+    let value;
+    if (ps && ps.every(size => Number.isFinite(size) && size > 0)) {
+      value = fmt(ps[1]) + " × " + fmt(ps[0]) + " µm/px";
+    } else {
+      const axes = calibration.axes_um || (data && data.axes_um) || {};
+      const axis = ["x", "y"].find(key => Number.isFinite(axes[key]) && axes[key] > 0);
+      if (!axis) return "Unknown";
+      value = axis.toUpperCase() + " " + fmt(axes[axis]) + " µm/px";
+    }
     return source ? value + " · " + source : value;
   }
 

@@ -456,10 +456,14 @@ _gamma_luts: OrderedDict[tuple, tuple[np.ndarray, bool]] = OrderedDict()
 _gamma_lut_lock = threading.Lock()
 
 
-def _windowed(values: np.ndarray, lo, hi, gamma, floating: bool, working_dtype) -> np.ndarray:
+def _windowed(values: np.ndarray, lo, hi, gamma, floating: bool, working_dtype,
+              *, white_is_zero: bool = False) -> np.ndarray:
     """Window, clip and gamma one channel plane: the per-pixel display math."""
     span = (hi - lo if hi > lo else 1.0) if floating else max(hi - lo, 1e-6)
-    v = (values.astype(working_dtype) - lo) / span
+    if white_is_zero:
+        v = (hi - values.astype(working_dtype)) / span
+    else:
+        v = (values.astype(working_dtype) - lo) / span
     np.clip(v, 0, 1, out=v)
     if gamma != 1.0:
         v **= 1.0 / gamma
@@ -527,6 +531,8 @@ def composite(
     rgb: bool,
     gammas: list[float] | None = None,
     col: str | Sequence[str | None] | None = None,
+    *,
+    white_is_zero: bool = False,
 ) -> np.ndarray:
     """(C, h, w) raw values -> (h, w, 3) uint8 display image.
 
@@ -577,7 +583,7 @@ def composite(
     # accumulation, the pre-planar code, unchanged. Every production caller
     # passes an exact ndarray.
     exact = type(region) is np.ndarray
-    lut_dtype = exact and region.dtype in _GAMMA_LUT_DTYPES
+    lut_dtype = exact and not white_is_zero and region.dtype in _GAMMA_LUT_DTYPES
     lut_build = lut_dtype and h * w * _GAMMA_LUT_BUILD_RATIO >= np.iinfo(region.dtype).max + 1
     integer = region.dtype.kind in "biu"
     planes: list[np.ndarray | None] = [None, None, None]
@@ -593,7 +599,8 @@ def composite(
             table, finite = entry
             v = table[region[ci]]
         else:
-            v = _windowed(region[ci], lo, hi, gamma, floating, working_dtype)
+            v = _windowed(region[ci], lo, hi, gamma, floating, working_dtype,
+                          white_is_zero=white_is_zero)
             # Integer codes are finite in float32; with no gamma, bounded
             # Python windows keep (code - lo) / span NaN-free and clip bounds
             # it to [0, 1]. Anything else is checked when it matters.
@@ -654,7 +661,8 @@ def render_tile(
     region = _read_cached_tile_region(root, attrs, lv["path"], tx, ty, x, y, w, h)
     windows, colors = display_params(attrs, col=col)
     windows, gammas = parse_windows(win, windows)
-    img = composite(region, channels, windows, colors, meta["rgb"], gammas)
+    img = composite(region, channels, windows, colors, meta["rgb"], gammas,
+                    white_is_zero=meta.get("white_is_zero", False))
     return encode_image(img, fmt)
 
 
@@ -673,7 +681,8 @@ def render_frame_bytes(
     meta = attrs["nd2wsi"]
     windows, colors = display_params(attrs, col=col)
     windows, gammas = parse_windows(win, windows)
-    img = composite(region, channels, windows, colors, bool(meta.get("rgb")), gammas)
+    img = composite(region, channels, windows, colors, bool(meta.get("rgb")), gammas,
+                    white_is_zero=meta.get("white_is_zero", False))
     return encode_image(img, fmt)
 
 
