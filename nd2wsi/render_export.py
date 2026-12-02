@@ -297,7 +297,7 @@ def export_roi_tiff(
     level_path = lv["path"]
     # TIFF tiles must be multiples of 16, independently of the source chunk grid.
     tile = max(16, min(512, int(meta["tile"])) // 16 * 16)
-    dtype = np.dtype(meta["dtype"])
+    dtype = np.dtype(meta["dtype"]).newbyteorder("<")
     factor = lv["downsample"]
     # pixels per centimeter at this level; an uncalibrated store gets no
     # resolution tags at all rather than tags built from an invented value
@@ -331,7 +331,12 @@ def export_roi_tiff(
             completed_tiles += 1
             if on_progress and completed_tiles % 8 == 0 and completed_tiles < total_tiles:
                 on_progress(completed_tiles / total_tiles)
-            yield block
+            # tifffile compares NumPy dtype characters on iterator tiles. C
+            # long and int can both be 32 bits on Windows with different chars.
+            # Give it the declared dtype, permitting only byte-order/ABI aliases.
+            if not np.can_cast(block.dtype, dtype, casting="equiv"):
+                raise ValueError(f"ROI tile dtype {block.dtype} differs from the declared {dtype}")
+            yield np.asarray(block, dtype=dtype)
 
     summary = (
         f"nd2wsi ROI from {source_description} level {level} "

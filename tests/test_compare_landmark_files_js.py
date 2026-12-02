@@ -18,7 +18,7 @@ for (const [sid, st] of compare.states) {
 
 
 def test_pane_exports_only_current_native_plane_and_full_resolution_identity():
-    script = (STATIC / "app.js").read_text()
+    script = (STATIC / "app.js").read_text(encoding="utf-8")
     start = script.index("window.nd2CompareLandmarkSource =")
     capture = script[start:script.index("\n};", start) + 3]
     result = run_node("""

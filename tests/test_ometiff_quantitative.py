@@ -42,6 +42,15 @@ def test_adjacent_integer_intensities_survive_native_roi(tmp_path, dtype, low, s
     np.testing.assert_array_equal(tifffile.imread(output), values, strict=True)
 
 
+def test_native_tiff_export_refuses_inconsistent_tile_dtype(tmp_path):
+    source = tmp_path / "source.ome.tif"
+    tifffile.imwrite(source, np.full((16, 16), 70000, dtype=np.uint32))
+    with open_slide(source) as (root, attrs):
+        attrs["nd2wsi"]["dtype"] = "uint16"
+        with pytest.raises(ValueError, match="ROI tile dtype uint32 differs"):
+            render.export_roi_tiff(root, attrs, tmp_path / "roi.tif", 0, 0, 0, 16, 16, [0])
+
+
 def test_omitted_y_unit_defaults_to_micrometres_on_view_and_export(tmp_path):
     source, output = tmp_path / "axes.ome.tif", tmp_path / "roi.ome.tif"
     # OME 2016-06 defines an independent default of µm for PhysicalSizeYUnit.
