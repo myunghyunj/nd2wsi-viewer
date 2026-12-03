@@ -3,6 +3,22 @@
     <channel>
         <title>nd2wsi-viewer</title>
         <item>
+            <title>2.6.13</title>
+            <pubDate>Thu, 03 Dec 2026 05:34:41 GMT</pubDate>
+            <sparkle:version>2.6.13</sparkle:version>
+            <sparkle:shortVersionString>2.6.13</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description><![CDATA[<h2>ROI measurements, quantitative TIFF exports and saved views</h2>
+<ul>
+<li>Export native channel intensities and pixel area for each selected ROI. Physical area is reported when both pixel axes are calibrated.</li>
+<li>Save a field of view and restore its scene, position, magnification and orientation. Compare can save and reload four-point alignments.</li>
+<li>Retain specimen-specific TIFF calibration and recover conflicting annotation edits.</li>
+</ul>
+<p><a href="https://github.com/myunghyunj/nd2wsi-viewer/blob/v2.6.13/docs/release-notes-2.6.13.md">Full release notes</a></p>]]></description>
+            <enclosure url="https://github.com/myunghyunj/nd2wsi-viewer/releases/download/v2.6.13/nd2wsi-viewer-2.6.13-macos-arm64.dmg" length="133126665" type="application/octet-stream" sparkle:edSignature="c4j2ARXKk/4K5Mt7IaOXpNKFSN0ok4xOmah5TqypLlGjS0ExyXpRzc2Pl+l/5MBl1ZXnimEFXECOrTl7o8lXDA=="/>
+        </item>
+        <item>
             <title>2.6.12</title>
             <pubDate>Thu, 26 Nov 2026 15:00:13 GMT</pubDate>
             <sparkle:version>2.6.12</sparkle:version>
