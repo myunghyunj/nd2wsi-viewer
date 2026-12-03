@@ -21,6 +21,7 @@ qa/*
 !qa/launch_mac_beta.command
 !qa/prepare_beta_fixtures.py
 !qa/package_mac_beta.py
+!qa/mac_source_beta/
 nd2wsi/metal/*.dylib
 nd2wsi/metal_viewport/*.dylib
 docs/*.nd2
