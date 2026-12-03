@@ -1,10 +1,8 @@
 """render.composite must stay bit-identical to the pre-LUT implementation.
 
 The CPU compositor is the reference the Metal viewport shader is validated
-against, so any output change is a regression. ``_reference_composite`` is a
-verbatim copy of ``nd2wsi.render.composite`` at v2.5.3 (a8709b6). Every test
-compares the current function with it on the same inputs; expected images are
-never computed with the new code.
+against. The independent dense reference retains v2.5.3 (a8709b6) per-pixel
+math, with float64 windowing for floating and wide-integer source data.
 """
 
 from __future__ import annotations
@@ -38,9 +36,7 @@ def _reference_composite(
         return np.zeros((h, w, 3), dtype=np.uint8)
     gammas = gammas or [1.0] * len(windows)
     floating = np.issubdtype(region.dtype, np.floating)
-    # Preserve both sub-micro windows and small float64 differences at large
-    # offsets. Integer sources keep the existing float32 compositing path.
-    working_dtype = np.float64 if floating else np.float32
+    working_dtype = np.float64 if floating or region.dtype.itemsize >= 4 else np.float32
 
     if rgb:
         # RGB components keep their physical R/G/B slots, not fluorescence

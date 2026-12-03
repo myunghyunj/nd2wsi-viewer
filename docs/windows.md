@@ -44,7 +44,7 @@ unchanged. See the [current method and limits](shading-correction-validation.md)
 It has the collapsible top tools and the translucent viewer, with ROI boxes,
 navigation, locking and a 10–100% opacity slider. Windows applies opacity to
 the whole floating window, including its controls and ROI outlines. See the
-[2.6.12 notes](release-notes-2.6.12.md) for what changed in this release.
+[2.6.13 notes](release-notes-2.6.13.md) for changes in the current source.
 
 ### If the viewer won't start
 
@@ -227,8 +227,8 @@ uv pip install --python .venv/Scripts/python.exe --no-deps --reinstall (Join-Pat
 ```
 
 For the current source, the expected output is
-`dist/windows/nd2wsi-viewer-2.6.12-windows-x64.zip` and its `.sha256` (plus
-`dist/windows/nd2wsi-viewer-2.6.12-windows-x64-setup.exe` when building the NSIS
+`dist/windows/nd2wsi-viewer-2.6.13-windows-x64.zip` and its `.sha256` (plus
+`dist/windows/nd2wsi-viewer-2.6.13-windows-x64-setup.exe` when building the NSIS
 installer).
 The actual version comes from the built package and its build manifest.
 There is no packaging switch to skip the mandatory executable smoke checks.
@@ -236,7 +236,7 @@ There is no packaging switch to skip the mandatory executable smoke checks.
 Verify the extracted delivery archive on a Windows target with Windows PowerShell 5.0 or later:
 
 ```powershell
-./packaging/verify_windows.ps1 -Archive dist/windows/nd2wsi-viewer-2.6.12-windows-x64.zip -SmokeFile docs/example_cell.nd2
+./packaging/verify_windows.ps1 -Archive dist/windows/nd2wsi-viewer-2.6.13-windows-x64.zip -SmokeFile docs/example_cell.nd2
 ```
 
 This verification uses the shipped EXE without installing Python, checks

@@ -55,6 +55,7 @@ from .annotation_sidecars import (
     confocal_annotations_sidecar,
     plate_annotations_sidecar,
 )
+from .annotation_workspace import AnnotationConflict, annotation_source, source_identity
 from .astromap_export import (
     AstromapConflict,
     AstromapDownloads,
@@ -69,7 +70,6 @@ from .cache_removal import (
     rescue_annotations,
 )
 from .direct_common import LeaseClosed, _Lifecycle
-from .platform_io import filesystem_path
 from .region_export import JOB_RE, ExportRequestError, parse_job_id, prepare_export
 from .server_registry import (
     SlideRegistry,
@@ -1135,6 +1135,8 @@ def make_handler(
                 dtype_name = np.dtype(meta["dtype"]).name
             except Exception:
                 dtype_name = str(meta.get("dtype") or "")
+            tiff_export = dtype_name in render._OME_DTYPE_NAMES
+            tiff_export_reason = "" if tiff_export else f"OME-TIFF has no native pixel type for {dtype_name}."
             limnd2_ok = _limnd2_available()
             nd2_export = bool(
                 limnd2_ok
@@ -1144,6 +1146,8 @@ def make_handler(
             )
             if nd2_export:
                 nd2_export_reason = ""
+            elif not tiff_export:
+                nd2_export_reason = f"ND2 and OME-TIFF cannot store {dtype_name} natively."
             elif is_raster:
                 nd2_export_reason = (
                     "ND2 export is unavailable for JPEG and PNG images; use TIFF export instead."
@@ -1163,6 +1167,7 @@ def make_handler(
                 )
             series_count, series_index, series_list = _inspect_slide_series(st)
             return {
+                "source_identity": source_identity(annotation_source(st)),
                 "name": meta["source"],
                 **({"window": registry.window_session.as_dict()} if registry.window_session is not None else {}),
                 "width": lv0["width"],
@@ -1186,6 +1191,8 @@ def make_handler(
                 "maxRenderMpx": st.max_render_mpx,
                 "nd2Export": nd2_export,
                 "nd2ExportReason": nd2_export_reason,
+                "tiffExport": tiff_export,
+                "tiffExportReason": tiff_export_reason,
                 "raster": is_raster,
                 "direct": bool(meta.get("direct")),
                 "trashable": st.trash_path is not None and registry.window_session is None,
@@ -1368,33 +1375,20 @@ def make_handler(
                         f"{lv0['width']} x {lv0['height']}"
                     )
 
-            # A sidecar that is not an object with an items list is refused,
-            # never read as empty: the pane's next save would replace it.
-            if registry.annotation_workspace is not None:
-                try:
-                    document, rev = registry.annotation_workspace.read(p)
-                    items = _sidecar_items(document)
-                    _same_geometry(document)
-                    return self._json({"items": items, "path": str(p),
-                                       "revision": rev, "window": registry.window_session.as_dict()})
-                except (ValueError, UnicodeError, OSError, TimeoutError) as e:
-                    return self._error(500, f"could not read {p.name}: {e}")
-            if p.exists() or p.is_symlink():
-                try:
-                    from .annotation_workspace import _read
-
-                    raw_bytes = _read(p)
-                    if raw_bytes is None:
-                        items = []
-                    else:
-                        document = json.loads(raw_bytes.decode("utf-8"))
-                        items = _sidecar_items(document, require_items=True)
-                        _same_geometry(document)
-                except (ValueError, UnicodeError, OSError) as e:
-                    return self._error(500, f"could not read {p.name}: {e}")
-            else:
-                items = []
-            self._json({"items": items, "path": str(p)})
+            try:
+                path, document, rev, previous = registry.annotation_workspace.read_for_source(
+                    p, annotation_source(st)
+                )
+                items = _sidecar_items(document, require_items=registry.window_session is None and not rev.startswith("missing"))
+                _same_geometry(document)
+            except (ValueError, UnicodeError, OSError, TimeoutError) as e:
+                return self._error(500, f"could not read {p.name}: {e}")
+            result = {"items": items, "path": str(path), "revision": rev}
+            if registry.window_session is not None:
+                result["window"] = registry.window_session.as_dict()
+            if previous is not None:
+                result["recovery_path"] = str(previous)
+            self._json(result)
 
         def _annotations_post(self, st: ViewerState, q: dict | None = None):
             try:
@@ -1410,17 +1404,12 @@ def make_handler(
             if not isinstance(data, dict) or not isinstance(data.get("items"), list):
                 return self._error(400, "expected {\"items\": [...]}")
             meta = st.attrs["nd2wsi"]
-            lv0 = meta["levels"][0]
             cal = meta.get("calibration", {})
             ps = meta.get("pixel_size_um")
             payload = {
                 "format": "nd2wsi-annotations/2",
                 "coordinate_space": "level-0-pixels",
-                "source": {
-                    "name": meta["source"],
-                    "width": lv0["width"],
-                    "height": lv0["height"],
-                },
+                "source": annotation_source(st),
                 "calibration": {
                     "status": cal.get("status", "unknown"),
                     "source": cal.get("source", "unknown"),
@@ -1435,63 +1424,43 @@ def make_handler(
             }
             if site is not None:
                 if meta["plate"].get("annotationScope") == "plane":
-                    t, site, z = _frame_args(st, q or {}, require_p=True)
-                    payload["selection"] = {"t": t, "p": site, "z": z}
+                    from .annotation_sidecars import confocal_plane_selection
+
+                    frame = _frame_args(st, q or {}, require_p=True)
+                    payload["selection"] = confocal_plane_selection(meta, frame)
+                    base_selection = meta.get("selection")
+                    if (
+                        meta["plate"].get("P") == 1
+                        and isinstance(base_selection, dict)
+                        and type(base_selection.get("p")) is int
+                    ):
+                        payload["source"]["seriesIndex"] = payload["selection"]["p"]
                 else:
                     payload["selection"] = {"p": site}
                 sites = (meta.get("plate") or {}).get("sites") or []
                 payload["site"] = sites[site]["name"] if site < len(sites) else None
             try:
-                raw = json.dumps(payload, indent=1, allow_nan=False).encode("utf-8")
+                json.dumps(payload, allow_nan=False)
             except ValueError as e:
                 return self._error(400, str(e))
-            if registry.annotation_workspace is not None:
-                from .annotation_workspace import AnnotationConflict
-                try:
-                    rev = registry.annotation_workspace.write(p, payload, data.get("expected_revision"), source_path=st.source_path)
-                except AnnotationConflict as e:
-                    return self._json({"ok": False, "error": str(e), "conflict": True,
-                                       "current_revision": e.current_revision,
-                                       "draft_path": str(e.draft_path) if e.draft_path else None,
-                                       "draft_error": e.draft_error}, code=409)
-                except (ValueError, UnicodeError, OSError, TimeoutError) as e:
-                    return self._error(500, f"could not save {p.name}: {e}")
-                return self._json({"ok": True, "path": str(p), "count": len(data["items"]), "revision": rev})
-            from contextlib import ExitStack
-
-            from .annotation_workspace import (
-                _atomic_write,
-                annotation_lock,
-                annotation_lock_path,
-            )
-
-            # unique, fsynced temp + per-slide and window lock: two tabs or
-            # windows saving at once cannot interleave or clobber each other.
-            # The window lock is advisory: when it cannot be used here (another
-            # account's file, no flock on this filesystem, ...) the atomic
-            # write proceeds as in 2.6.2; only real contention is refused.
-            lock_path = annotation_lock_path(p)
-            failure: tuple[int, str] | None = None
-            with st.lock, ExitStack() as held:
-                if Path(filesystem_path(lock_path)).exists():
-                    try:
-                        held.enter_context(annotation_lock(p))
-                    except TimeoutError as e:
-                        if e.errno is None:  # SessionFileLock contention, not ETIMEDOUT
-                            failure = (409, "annotations are open in another window")
-                    except OSError:
-                        pass
-                if failure is None:
-                    try:
-                        _atomic_write(p, raw)
-                    except OSError as e:
-                        failure = (500, f"could not save {p.name}: {e}")
-            if failure is not None:
-                code, message = failure
-                if code == 409:
-                    return self._json({"error": message}, code=409)
-                return self._error(code, message)
-            self._json({"ok": True, "path": str(p), "count": len(data["items"])})
+            try:
+                path, _, _, _ = registry.annotation_workspace.read_for_source(p, payload["source"])
+                rev = registry.annotation_workspace.write(
+                    path, payload, data.get("expected_revision"), source_path=st.source_path,
+                    create_only=registry.window_session is None and "expected_revision" not in data,
+                )
+            except AnnotationConflict as e:
+                return self._json({"ok": False, "error": str(e), "conflict": True,
+                                   "current_revision": e.current_revision,
+                                   "draft_path": str(e.draft_path) if e.draft_path else None,
+                                   "draft_error": e.draft_error}, code=409)
+            except TimeoutError as e:
+                if e.errno is None:
+                    return self._json({"error": "annotations are open in another window"}, code=409)
+                return self._error(500, f"could not save {p.name}: {e}")
+            except (ValueError, UnicodeError, OSError) as e:
+                return self._error(500, f"could not save {p.name}: {e}")
+            self._json({"ok": True, "path": str(path), "count": len(data["items"]), "revision": rev})
 
         def _histogram(self, st: ViewerState, q: dict | None = None):
             if st.plate is not None:
@@ -1643,7 +1612,7 @@ def make_handler(
                     self._stream_file(
                         write_body,
                         size=item.path.stat().st_size,
-                        content_type="application/zip",
+                        content_type="text/csv; charset=utf-8" if item.path.suffix == ".csv" else "application/zip",
                         filename=item.filename,
                     )
             except AstromapError as exc:

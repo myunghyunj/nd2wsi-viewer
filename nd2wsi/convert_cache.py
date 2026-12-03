@@ -34,6 +34,7 @@ from .reader import (
     nice_bytes,
     open_plane,
     sequential_nd2_layout,
+    validate_tile_size,
 )
 from .storage import DEFAULT_STORAGE, StorageBackend
 
@@ -841,7 +842,6 @@ def _write_pyramid_levels(
 def _build_store_attrs(
     root: Any,
     src: PlaneSource,
-    source_path: Path,
     shapes: list[tuple[int, int]],
     first_level: int,
     tile: int,
@@ -850,7 +850,7 @@ def _build_store_attrs(
     overview: bool,
     ngff_version: str,
     hooks: _FacadeHooks,
-    source_fingerprint: dict[str, Any] | None = None,
+    source_fingerprint: dict[str, Any],
 ) -> dict[str, Any]:
     channels, height, width = src.shape
     level_paths = [str(level) for level in range(first_level, len(shapes))]
@@ -864,12 +864,7 @@ def _build_store_attrs(
         ngff_version=ngff_version,
     )
     attrs["nd2wsi"]["storage"] = storage.descriptor(ngff_version=ngff_version)
-    if source_fingerprint is not None:
-        attrs["nd2wsi"]["source_fingerprint"] = source_fingerprint
-    elif source_path.is_file():
-        from .cache import quick_fingerprint
-
-        attrs["nd2wsi"]["source_fingerprint"] = quick_fingerprint(source_path)
+    attrs["nd2wsi"]["source_fingerprint"] = source_fingerprint
     if overview:
         attrs["nd2wsi"]["kind"] = "overview"
         attrs["nd2wsi"]["overview_of"] = {
@@ -916,38 +911,48 @@ def _write_store_manifest(
     )
 
 
-def _pack_and_commit_export(
-    staging_path: Path,
-    packed_file: Path,
-    final_path: Path,
-    src_resolved: Path,
-    before_fp: dict[str, Any] | None,
-    selection: PlaneSelection,
-    attrs: dict[str, Any],
-    *,
-    overwrite: bool,
-    hooks: _FacadeHooks,
-) -> None:
-    from .cache import _refuse_database_companions, commit_container, quick_fingerprint
-    from .migration import pack_directory
+def _check_build_source(source: Path, fingerprint: dict[str, Any]) -> None:
+    from .cache import fingerprints_match, quick_fingerprint
 
-    after_fp = quick_fingerprint(src_resolved)
-    if after_fp != before_fp:
+    if not fingerprints_match(fingerprint, quick_fingerprint(source), allow_mtime_skew=False):
         raise RuntimeError(
-            f"{src_resolved.name} changed while exporting "
+            f"{source.name} changed while building its cache "
             "(still copying, or being written by the scanner?) — "
             "try again once the file is settled"
         )
-    _write_store_manifest(staging_path, src_resolved, after_fp, selection, attrs, origin="export")
+
+
+def _publish_export(
+    staging: Path, destination: Path, source: Path, fingerprint: dict[str, Any],
+    *, overwrite: bool, single_file: bool,
+) -> None:
+    from .cache import _refuse_database_companions, commit_container
+
+    _refuse_database_companions(destination)
+    _validate_convert_target(destination, overwrite=overwrite, single_file_out=single_file)
+    _check_build_source(source, fingerprint)
+    commit_container(staging, destination)
+
+
+def _pack_export(
+    staging_path: Path,
+    packed_file: Path,
+    src_resolved: Path,
+    before_fp: dict[str, Any],
+    selection: PlaneSelection,
+    attrs: dict[str, Any],
+    *,
+    hooks: _FacadeHooks,
+) -> None:
+    from .migration import pack_directory
+
+    _check_build_source(src_resolved, before_fp)
+    _write_store_manifest(staging_path, src_resolved, before_fp, selection, attrs, origin="export")
     pack_directory(staging_path, packed_file, source=src_resolved)
     r_val, _ = hooks.open_store(packed_file)
     close_val = getattr(r_val, "close", None)
     if close_val is not None:
         close_val()
-    _refuse_database_companions(final_path)
-    _validate_convert_target(final_path, overwrite=overwrite, single_file_out=True)
-    commit_container(packed_file, final_path)
-    shutil.rmtree(staging_path, ignore_errors=True)
 
 
 def _cleanup_staging_best_effort(path: Path) -> None:
@@ -981,7 +986,7 @@ def _build_single_file_pyramid(
     """Build, verify, and finalize a fresh single-file ``.nd2svs`` staging DB."""
     import dask
 
-    from .cache import build_manifest, fingerprints_match, quick_fingerprint
+    from .cache import build_manifest
     from .storage.single_file_writer import (
         _SingleFileStagingBackend,
         verify_and_finalize_single_file,
@@ -1023,18 +1028,6 @@ def _build_single_file_pyramid(
                 raise
 
             try:
-                mid_fp_box = [before_fp]
-
-                def _check_source_after_first_level() -> None:
-                    mid_fp = quick_fingerprint(src_resolved)
-                    if not fingerprints_match(before_fp, mid_fp, allow_mtime_skew=False):
-                        raise RuntimeError(
-                            f"{source_path.name} changed while building its cache "
-                            "(still copying, or being written by the scanner?) — "
-                            "try again once the file is settled"
-                        )
-                    mid_fp_box[0] = mid_fp
-
                 level_progress = (
                     (lambda fraction: on_progress(0.90 * min(1.0, max(0.0, fraction))))
                     if on_progress is not None
@@ -1053,12 +1046,11 @@ def _build_single_file_pyramid(
                     hooks=hooks,
                     workers=workers,
                     seq_layout=seq_layout,
-                    after_first_level_hook=_check_source_after_first_level,
+                    after_first_level_hook=lambda: _check_build_source(src_resolved, before_fp),
                 )
                 attrs = _build_store_attrs(
                     root,
                     src,
-                    source_path,
                     shapes,
                     first_level,
                     tile,
@@ -1066,14 +1058,14 @@ def _build_single_file_pyramid(
                     overview=overview,
                     ngff_version=ngff_version,
                     hooks=hooks,
-                    source_fingerprint=mid_fp_box[0],
+                    source_fingerprint=before_fp,
                 )
                 root.attrs.update(attrs)
                 meta = attrs["nd2wsi"]
                 manifest = build_manifest(
                     final_target,
                     src_resolved,
-                    mid_fp_box[0],
+                    before_fp,
                     selection.describe(),
                     meta.get("selection", {}).get("z"),
                     meta["tile"],
@@ -1126,7 +1118,6 @@ def run_convert(
     from .cache import (
         SINGLE_FILE_SUFFIX,
         _refuse_database_companions,
-        commit_container,
         quick_fingerprint,
     )
     from .sdpc import is_sdpc
@@ -1141,6 +1132,7 @@ def run_convert(
         tile = hooks.auto_tile(final_path, storage)
         if progress and tile != 512:
             print(f"tile {tile} for this volume's allocation blocks")
+    tile = validate_tile_size(tile)
     selection = selection or PlaneSelection()
     if workers is None:
         workers = hooks.auto_workers()
@@ -1151,12 +1143,13 @@ def run_convert(
     _validate_convert_target(final_path, overwrite=overwrite, single_file_out=single_file_out)
     final_path.parent.mkdir(parents=True, exist_ok=True)
     src_resolved = source_path.resolve()
+    before_fp = quick_fingerprint(src_resolved)
     started = time.time()
 
     if single_file_out and storage is DEFAULT_STORAGE:
         final_path = final_path.parent.resolve() / final_path.name
-        before_fp = quick_fingerprint(src_resolved)
-        staging_db = final_path.with_name(f".{final_path.name}.building-{uuid.uuid4().hex}")
+        # Use a private namespace so managed cache cleanup cannot collect an active export.
+        staging_db = final_path.with_name(f".nd2wsi-export-{uuid.uuid4().hex}.tmp")
 
         def _validate_export(candidate: Path) -> None:
             r_val, _ = hooks.open_store(candidate)
@@ -1185,9 +1178,9 @@ def run_convert(
             hooks=hooks,
         )
         try:
-            _refuse_database_companions(final_path)
-            _validate_convert_target(final_path, overwrite=overwrite, single_file_out=True)
-            commit_container(staging_db, final_path)
+            _publish_export(
+                staging_db, final_path, source_path, before_fp, overwrite=overwrite, single_file=True
+            )
         except BaseException:
             _cleanup_staging_best_effort(staging_db)
             raise
@@ -1201,22 +1194,16 @@ def run_convert(
             )
         return final_path
 
-    before_fp = None
+    staging_path = final_path.parent / f".nd2wsi-export-{uuid.uuid4().hex}.tmp"
+    staging_path.mkdir(exist_ok=False)
     if single_file_out:
         final_path = final_path.parent.resolve() / final_path.name
-        before_fp = quick_fingerprint(src_resolved)
-        staging_path = final_path.with_name(f".{final_path.name}.building-{uuid.uuid4().hex}")
         packed_file: Path | None = final_path.with_name(
-            f".{final_path.name}.packed-{uuid.uuid4().hex}"
+            f".nd2wsi-export-{uuid.uuid4().hex}.tmp"
         )
-        shutil.rmtree(staging_path, ignore_errors=True)
-        packed_file.unlink(missing_ok=True)
-        staging_path.mkdir(parents=True, exist_ok=False)
         store_build_dir = staging_path / "store.ome.zarr"
     else:
-        staging_path = final_path.parent / f".{final_path.name}.building-{uuid.uuid4().hex[:12]}"
         packed_file = None
-        shutil.rmtree(staging_path, ignore_errors=True)
         store_build_dir = staging_path
 
     swept = freed = 0
@@ -1261,7 +1248,6 @@ def run_convert(
                 attrs = _build_store_attrs(
                     root,
                     src,
-                    source_path,
                     shapes,
                     first_level,
                     tile,
@@ -1269,29 +1255,23 @@ def run_convert(
                     overview=overview,
                     ngff_version=ngff_version,
                     hooks=hooks,
+                    source_fingerprint=before_fp,
                 )
                 root.attrs.update(attrs)
                 if on_progress is not None:
                     on_progress(1.0)
 
         swept, freed = hooks.sweep_appledouble(staging_path)
-        if single_file_out:
-            assert packed_file is not None
-            _pack_and_commit_export(
-                staging_path,
-                packed_file,
-                final_path,
-                src_resolved,
-                before_fp,
-                selection,
-                attrs,
-                overwrite=overwrite,
-                hooks=hooks,
-            )
-        else:
-            _refuse_database_companions(final_path)
-            _validate_convert_target(final_path, overwrite=overwrite, single_file_out=False)
-            commit_container(staging_path, final_path)
+        publish_path = staging_path
+        if packed_file is not None:
+            _pack_export(staging_path, packed_file, src_resolved, before_fp, selection, attrs, hooks=hooks)
+            publish_path = packed_file
+        _publish_export(
+            publish_path, final_path, source_path, before_fp,
+            overwrite=overwrite, single_file=single_file_out,
+        )
+        if packed_file is not None:
+            shutil.rmtree(staging_path, ignore_errors=True)
     except BaseException:
         shutil.rmtree(staging_path, ignore_errors=True)
         if packed_file is not None:
@@ -1437,6 +1417,7 @@ def _build_and_commit_cache(
             hooks=hooks,
         )
         try:
+            _check_build_source(slide, before)
             if container.exists():
                 refuse_if_newer_fn()
                 quarantine(container)
@@ -1516,6 +1497,8 @@ def ensure_cache(
     )
     from .sdpc import is_sdpc
 
+    if tile is not None:
+        tile = validate_tile_size(tile)
     slide = Path(slide).resolve()
     if is_sdpc(slide):
         raise ValueError("SDPC is served directly; open the slide instead of building a viewing cache")

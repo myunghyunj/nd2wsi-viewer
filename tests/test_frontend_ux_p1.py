@@ -1048,6 +1048,16 @@ const gated = {
   tiffPrimary: getEl('roi-dl-tiff').classList.contains('primary'),
 };
 
+state.info.tiffExport = false;
+state.info.tiffExportReason = 'OME-TIFF has no native pixel type for uint64.';
+ctx.syncFrameScopedControls();
+const wideInteger = {
+  disabled: getEl('roi-dl-tiff').disabled,
+  title: getEl('roi-dl-tiff').title,
+  primary: getEl('roi-dl-tiff').classList.contains('primary'),
+  pngDisabled: getEl('roi-dl-png').disabled,
+};
+state.info.tiffExport = true;
 state.info.nd2Export = true;
 state.info.nd2ExportReason = '';
 ctx.syncFrameScopedControls();
@@ -1065,7 +1075,7 @@ for (const name of ['a.ome.tif', 'b.ome.tiff', 'c.tif', 'd.tiff', 'e.sdpc', 'f.n
   stems[name] = { json: downloads[0], geojson: ctx.geojsonFilename(state.info) };
 }
 
-process.stdout.write(JSON.stringify({ gated, ungated, stems }));
+process.stdout.write(JSON.stringify({ gated, ungated, wideInteger, stems }));
 """
     out = json.loads(run_node(script, STATIC, check=True).stdout)
     assert out["gated"] == {
@@ -1078,6 +1088,10 @@ process.stdout.write(JSON.stringify({ gated, ungated, stems }));
         "nd2Disabled": False,
         "nd2Primary": True,
         "tiffPrimary": False,
+    }
+    assert out["wideInteger"] == {
+        "disabled": True, "title": "OME-TIFF has no native pixel type for uint64.",
+        "primary": False, "pngDisabled": False,
     }
     for filename, expected_stem in [
         ("a.ome.tif", "a"),

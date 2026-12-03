@@ -121,7 +121,7 @@ const context=vm.createContext({
   openTranslucentViewer(){out.translucent++;},
   setTool:tool=>{state.tool=tool;out.tools.push(tool);},togglePixelInspector(){},
   setPlateAuto:value=>{state.plate.auto=value;out.autofocus.push(value);},
-  stepPlateZ(){},setPlateT(){},setPlatePlaying(){},setPlateFocus(){},
+  stepPlateZ(step){out.zStep=step;},setPlateT(){},setPlatePlaying(on){out.playing=on;},setPlateFocus(){},
   applyDesiredDisplayTransform(){
     rotation=state.viewportRelay.displayRotation;flipped=state.viewportRelay.displayFlipped;
     out.applied.push({degrees:rotation,flipped});return true;
@@ -168,6 +168,8 @@ function press(spec) {
       if(targetSpec.insideEditable && selector.includes('contenteditable')) return {};
       if(targetSpec.insideTextbox && selector.includes('[role="textbox"]')) return {};
       if(targetSpec.plateMenu && selector.includes('#plate-view-menu')) return {};
+      if(targetSpec.sceneMenu && selector.includes('#scene-picker-menu')) return {};
+      if(targetSpec.tag==='BUTTON' && selector.split(',').includes('button')) return this;
       if(targetSpec.astromapRow && selector.includes('#astromap-list')) return {};
       return null;
     }};
@@ -218,6 +220,24 @@ def pane(events=(), **config):
 def key(letter, **kwargs):
     return {"key": letter.lower(), "code": "Key" + letter.upper(),
             "keyCode": ord(letter.upper()), **kwargs}
+
+
+def test_scene_list_arrows_and_focused_button_space_reach_the_controls():
+    arrow = {"key": "ArrowDown", "code": "ArrowDown", "keyCode": 40}
+    space = {"key": " ", "code": "Space", "keyCode": 32}
+    out = pane([{**arrow, "outsideCanvas": True, "target": {"tag": "BUTTON", "sceneMenu": True}},
+                {**space, "outsideCanvas": True, "target": {"tag": "BUTTON"}}], plate=True)
+    assert out["events"] == [{"prevented": False, "stopped": False}] * 2
+    assert "zStep" not in out and "playing" not in out
+    canvas = pane([arrow, space], plate=True)
+    assert canvas["zStep"] == -1 and canvas["playing"]
+
+
+def test_shift_b_opens_bookmark_picker_once_and_leaves_typing_alone():
+    out = pane([key("B", shiftKey=True), key("B", shiftKey=True, repeat=True),
+                key("B", shiftKey=True, target={"tag": "INPUT"}, outsideCanvas=True)], plate=True)
+    assert out["clicks"] == ["bookmark-open"] and not out["tools"]
+    assert out["events"] == [{"prevented": True, "stopped": True}] * 2 + [{"prevented": False, "stopped": False}]
 
 
 @pytest.mark.parametrize("letter,button,tool", [

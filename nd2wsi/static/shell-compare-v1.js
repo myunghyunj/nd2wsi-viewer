@@ -463,6 +463,8 @@
           ...cloneValue(old.provenance),
           from: clonePoints(old.provenance.to), to: clonePoints(old.provenance.from),
           anchorContext: old.provenance.memberContext, memberContext: old.provenance.anchorContext,
+          anchorSource: old.provenance.memberSource, memberSource: old.provenance.anchorSource,
+          inverseFit: !old.provenance.inverseFit,
           anchorSetId: old.landmarkSet.id, anchorRevision: old.landmarkSet.revision,
           memberSetId: oldAnchorSet.id, memberRevision: oldAnchorSet.revision,
           anchorPointIds: cloneValue(old.provenance.memberPointIds),
@@ -737,7 +739,7 @@
         : edit?.pairs.get(sid)?.landmarks || compare.pairs.get(sid)?.landmarks || [];
       sendSpatial(sid, {
         nd2wsi: "landmark-mode", active: Boolean(active), needed: LANDMARKS_NEEDED,
-        points: clonePoints(points), editId: edit?.editId ?? null,
+        points: clonePoints(points), frameKey: edit?.frameKeys?.get(sid) ?? null, editId: edit?.editId ?? null,
         editRevision: edit?.editRevision ?? 0, ...extra,
       });
     }
@@ -758,16 +760,139 @@
       compare.pairs = new Map([...snapshot.pairs].map(([sid, pair]) => [sid, cloneValue(pair)]));
     }
 
+    function landmarkSource(sid) {
+      const pane = frames.get(sid)?.contentWindow;
+      const source = pane?.nd2CompareLandmarkSource?.();
+      const st = compare.states.get(sid);
+      if (!source || source.generation !== st?.spatialContext?.sourceGeneration ||
+          source.size[0] !== st.imagePx?.x || source.size[1] !== st.imagePx?.y ||
+          source.umPerPixelXY?.[0] !== st.pixelSizeUm?.x ||
+          source.umPerPixelXY?.[1] !== st.pixelSizeUm?.y) return null;
+      return source;
+    }
+
+    function sourceKey(source, includeGeneration = true) {
+      if (!source?.identity || !source.generation) return null;
+      return JSON.stringify([source.identity, includeGeneration ? source.generation : null, source.series,
+        source.plane, source.size, source.umPerPixelXY]);
+    }
+
+    function landmarkFrameKey(sid) {
+      const pane = frames.get(sid)?.contentWindow;
+      return pane?.nd2DisplayedFrameKey?.() ?? null;
+    }
+
+    function landmarkFilesReady() {
+      return spatialGroupReady("edit") && !compare.landmark.active && !compare.pendingNudge &&
+        (!compare.pendingRequest || compare.pendingRequest.kind === "sync");
+    }
+
+    function alignmentDocument() {
+      if (!landmarkFilesReady()) throw new Error("Finish editing or moving the comparison first.");
+      const anchor = landmarkSource(compare.anchorSid);
+      const keys = new Set([sourceKey(anchor, false)]);
+      const coordinates = (points) => points.map(({x, y}) => [x, y]);
+      const members = compare.members.map((sid) => {
+        const pair = compare.pairs.get(sid), source = landmarkSource(sid);
+        if (!pair?.fit || pair.provenanceMismatch || !anchor || !source ||
+            sourceKey(pair.provenance?.anchorSource) !== sourceKey(anchor) ||
+            sourceKey(pair.provenance?.memberSource) !== sourceKey(source) || keys.has(sourceKey(source, false))) {
+          throw new Error("Choose the original scenes and planes and commit four landmarks on each slide.");
+        }
+        keys.add(sourceKey(source, false));
+        return {name: slideName(sid), source, points: coordinates(pair.landmarks),
+          mapping: pair.mode, forceRelative: pair.forceRelative, reflected: pair.fit.reflected,
+          reflectionPolicy: pair.provenance.reflectionPolicy, inverseFit: Boolean(pair.provenance.inverseFit),
+          orientation: ["a", "b", "c", "d"].map((key) => pair.orientation[key]),
+          offset: [pair.manualOffset.x, pair.manualOffset.y]};
+      });
+      return {format: "nd2wsi-landmarks/1", coordinateSpace: "level-0-pixels",
+        anchor: {name: slideName(compare.anchorSid), source: anchor, points: coordinates(compare.anchorSet.points)},
+        members};
+    }
+
+    function readPointSet(points) {
+      if (!Array.isArray(points) || points.length !== LANDMARKS_NEEDED ||
+          !points.every((p) => Array.isArray(p) && p.length === 2 && p.every(Number.isFinite))) {
+        throw new Error("Each slide must have four finite pairs of level-0 pixel coordinates.");
+      }
+      return {id: uniqueId(), revision: 1, points: points.map(([x, y]) => ({id: uniqueId(), x, y}))};
+    }
+
+    function loadAlignmentDocument(file) {
+      if (!landmarkFilesReady()) throw new Error("Finish editing or moving the comparison first.");
+      if (file?.format !== "nd2wsi-landmarks/1" || file.coordinateSpace !== "level-0-pixels" ||
+          !Array.isArray(file.members) || file.members.length !== compare.members.length) {
+        throw new Error("The landmark format, coordinate space or group size does not match.");
+      }
+      const sources = new Map(groupSids().map((sid) => [sid, landmarkSource(sid)]));
+      // Cached pyramids can be rebuilt or copied between workstations. The
+      // registered acquisition, original pixel geometry and frame must still match.
+      const keys = [...sources.values()].map((source) => sourceKey(source, false));
+      if (keys.some((key) => !key) || new Set(keys).size !== keys.length ||
+          sourceKey(file.anchor?.source, false) !== sourceKey(sources.get(compare.anchorSid), false)) {
+        throw new Error("The reference source, scene, plane, size or calibration does not match.");
+      }
+      const edit = {anchorSet: readPointSet(file.anchor.points), sources, pairs: new Map(),
+        contexts: new Map(groupSids().map((sid) => [sid, spatialEnvelope(sid)])), candidates: new Map()};
+      const next = new Map();
+      for (const raw of file.members) {
+        const sid = compare.members.find((member) => sourceKey(sources.get(member), false) === sourceKey(raw?.source, false));
+        if (!sid || next.has(sid)) throw new Error("A linked source, scene, plane, size or calibration does not match.");
+        const o = raw.orientation;
+        if (!Array.isArray(o) || o.length !== 4 || !o.every((v) => [-1, 0, 1].includes(v)) ||
+            o[0] ** 2 + o[1] ** 2 !== 1 || o[2] ** 2 + o[3] ** 2 !== 1 || o[0] * o[2] + o[1] * o[3] !== 0 ||
+            !Array.isArray(raw.offset) || raw.offset.length !== 2 || !raw.offset.every(Number.isFinite) ||
+            typeof raw.forceRelative !== "boolean" || typeof raw.reflected !== "boolean" ||
+            typeof raw.inverseFit !== "boolean" || !["infer", "keep"].includes(raw.reflectionPolicy)) {
+          throw new Error("Invalid saved orientation, reflection or nudge.");
+        }
+        const pair = newPair();
+        pair.orientation = {a: o[0], b: o[1], c: o[2], d: o[3], tx: 0, ty: 0};
+        pair.forceRelative = raw.forceRelative;
+        pair.fit = {reflected: raw.reflected};
+        pair.landmarkSet = readPointSet(raw.points);
+        pair.landmarks = pair.landmarkSet.points;
+        edit.pairs.set(sid, pair);
+        edit.reflectionPolicy = raw.reflectionPolicy;
+        if (!fitPair(sid, edit, raw.inverseFit)) throw new Error("These landmarks do not produce a supported fit.");
+        const fitted = fittedPair(sid, edit);
+        if (fitted.mode !== raw.mapping || fitted.fit.reflected !== raw.reflected) {
+          throw new Error("The coordinate mapping or reflection does not match the saved fit.");
+        }
+        fitted.provenance.inverseFit = raw.inverseFit;
+        fitted.transform.tx += raw.offset[0];
+        fitted.transform.ty += raw.offset[1];
+        updatePairResidual(fitted);
+        if (!Number.isFinite(fitted.currentRms)) throw new Error("Invalid fitted offset.");
+        next.set(sid, fitted);
+      }
+      return publishLandmarks(edit.anchorSet, next);
+    }
+
     function startLandmarks() {
       if (compare.pendingNudge) return;
       if (!spatialGroupReady("edit") || (compare.pendingRequest && compare.pendingRequest.kind !== "sync") ||
           compare.landmark.active) return;
+      const frameKeys = new Map(groupSids().map(sid => [sid, landmarkFrameKey(sid)]));
+      if ([...frameKeys.values()].some(key => !key)) {
+        showError("Wait for the current frame in every pane to finish drawing.");
+        return;
+      }
       clearPendingRequest();
       clearViewportRoutes();
       api.closePairPicker(false);
       const before = snapshotAlignment();
-      for (const pair of before.pairs.values()) {
-        if (pair.provenanceMismatch) {
+      const sources = new Map(groupSids().map((sid) => [sid, landmarkSource(sid)]));
+      const anchorSource = sources.get(compare.anchorSid);
+      let anchorSet = cloneValue(compare.anchorSet);
+      if ([...before.pairs.values()].some((pair) => pair.provenance?.anchorSource &&
+          sourceKey(pair.provenance.anchorSource) !== sourceKey(anchorSource))) {
+        anchorSet = {id: uniqueId(), revision: 0, points: []};
+      }
+      for (const [sid, pair] of before.pairs) {
+        if (pair.provenanceMismatch || (pair.provenance?.memberSource &&
+            sourceKey(pair.provenance.memberSource) !== sourceKey(sources.get(sid)))) {
           pair.landmarks = [];
           pair.landmarkSet = {id: uniqueId(), revision: 0, points: []};
         }
@@ -777,7 +902,7 @@
         groupSessionId: compare.groupSessionId, groupEpoch: compare.groupEpoch,
         expectedTargets: [...groupSids()],
         contexts: new Map(groupSids().map((sid) => [sid, spatialEnvelope(sid)])),
-        anchorSet: cloneValue(compare.anchorSet), pairs: before.pairs,
+        anchorSet, sources, frameKeys, pairs: before.pairs,
         candidates: new Map(), pointRevisions: new Map(), reflectionPolicy: "keep",
       }};
       for (const sid of compare.members) fitPair(sid);
@@ -789,6 +914,8 @@
     function validLandmarkMessage(sid, data) {
       const edit = compare.landmark.edit;
       return compare.landmark.active && edit && inGroup(sid) && currentEnvelope(data, sid) &&
+        edit.frameKeys.get(sid) === landmarkFrameKey(sid) &&
+        sourceKey(edit.sources.get(sid)) === sourceKey(landmarkSource(sid)) &&
         data.editId === edit.editId && data.editRevision === edit.editRevision;
     }
 
@@ -799,6 +926,8 @@
           edit.groupSessionId !== compare.groupSessionId || edit.groupEpoch !== compare.groupEpoch ||
           edit.expectedTargets.length !== groupSids().length ||
           !edit.expectedTargets.every((sid) => inGroup(sid) &&
+            edit.frameKeys.get(sid) === landmarkFrameKey(sid) &&
+            sourceKey(edit.sources.get(sid)) === sourceKey(landmarkSource(sid)) &&
             sameIdentity(edit.contexts.get(sid), localIdentity(compare.states.get(sid))))) return false;
       return compare.members.every((sid) => {
         const pair = edit.pairs.get(sid), candidate = edit.candidates.get(sid);
@@ -809,36 +938,36 @@
       });
     }
 
-    function commitLandmarkEdit(editId) {
-      const edit = compare.landmark.edit;
-      if (edit?.editId !== editId || !landmarkCommitReady(edit)) return false;
-      // Validate and construct every member before the one synchronous publication.
-      const nextPairs = new Map();
-      for (const sid of compare.members) {
-        const pair = cloneValue(edit.pairs.get(sid)), candidate = edit.candidates.get(sid);
-        pair.fit = cloneValue(candidate.fit);
-        pair.fitTransform = cloneValue(candidate.fit.transform);
-        pair.transform = cloneValue(pair.fitTransform);
-        pair.mode = candidate.mode;
-        pair.manualOffset = {x: 0, y: 0};
-        pair.provenanceMismatch = false;
-        pair.provenance = {
-          anchorContext: edit.contexts.get(compare.anchorSid).spatialContextKey,
-          memberContext: edit.contexts.get(sid).spatialContextKey,
-          anchorSetId: edit.anchorSet.id, anchorRevision: edit.anchorSet.revision,
-          memberSetId: pair.landmarkSet.id, memberRevision: pair.landmarkSet.revision,
-          anchorPointIds: edit.anchorSet.points.map((p) => p.id),
-          memberPointIds: pair.landmarks.map((p) => p.id),
-          reflectionPolicy: edit.reflectionPolicy,
-          from: clonePoints(candidate.from), to: clonePoints(candidate.to),
-        };
-        updatePairResidual(pair);
-        nextPairs.set(sid, pair);
-      }
-      const next = {
-        anchorSet: cloneValue(edit.anchorSet), anchorLandmarks: clonePoints(edit.anchorSet.points),
-        linked: compare.linked, linkMode: compare.linkMode, pairs: nextPairs,
+    function fittedPair(sid, edit) {
+      const pair = cloneValue(edit.pairs.get(sid)), candidate = edit.candidates.get(sid);
+      pair.fit = cloneValue(candidate.fit);
+      pair.fitTransform = cloneValue(candidate.fit.transform);
+      pair.transform = cloneValue(pair.fitTransform);
+      pair.mode = candidate.mode;
+      pair.manualOffset = {x: 0, y: 0};
+      pair.provenanceMismatch = false;
+      pair.provenance = {
+        anchorContext: edit.contexts.get(compare.anchorSid).spatialContextKey,
+        memberContext: edit.contexts.get(sid).spatialContextKey,
+        anchorSource: edit.sources.get(compare.anchorSid), memberSource: edit.sources.get(sid),
+        anchorSetId: edit.anchorSet.id, anchorRevision: edit.anchorSet.revision,
+        memberSetId: pair.landmarkSet.id, memberRevision: pair.landmarkSet.revision,
+        anchorPointIds: edit.anchorSet.points.map((p) => p.id),
+        memberPointIds: pair.landmarks.map((p) => p.id),
+        reflectionPolicy: edit.reflectionPolicy,
+        from: clonePoints(candidate.from), to: clonePoints(candidate.to),
       };
+      updatePairResidual(pair);
+      return pair;
+    }
+
+    function publishLandmarks(anchorSet, pairs) {
+      const next = {
+        anchorSet: cloneValue(anchorSet), anchorLandmarks: clonePoints(anchorSet.points),
+        linked: compare.linked, linkMode: compare.linkMode, pairs,
+      };
+      clearNudgeCommands();
+      clearViewportRoutes();
       clearPendingRequest();
       compare.committedGroup = next;
       restoreSnapshot(next);
@@ -852,6 +981,13 @@
       api.syncFromAnchor();
       api.updateCompareControls();
       return true;
+    }
+
+    function commitLandmarkEdit(editId) {
+      const edit = compare.landmark.edit;
+      if (edit?.editId !== editId || !landmarkCommitReady(edit)) return false;
+      // Validate and construct every member before the one synchronous publication.
+      return publishLandmarks(edit.anchorSet, new Map(compare.members.map((sid) => [sid, fittedPair(sid, edit)])));
     }
 
     function finishLandmarks(keep) {
@@ -880,8 +1016,8 @@
       api.updateCompareControls();
     }
 
-    function fitPair(sid) {
-      const edit = compare.landmark.edit, pair = edit?.pairs.get(sid);
+    function fitPair(sid, edit = compare.landmark.edit, inverseFit = false) {
+      const pair = edit?.pairs.get(sid);
       const a = compare.states.get(compare.anchorSid), b = compare.states.get(sid);
       if (!edit || !pair || !a || !b) return false;
       edit.candidates.delete(sid); // never leave a last-successful fit marked current
@@ -889,13 +1025,18 @@
       const from = edit.anchorSet.points.map((p) => pxToSpace(p, a, mode));
       const to = pair.landmarks.map((p) => pxToSpace(p, b, mode));
       const reflected = pair.fit ? pair.fit.reflected : Align.mirrored(pair.orientation);
-      const candidate = Align.fitCandidate(from, to, {
+      const candidate = Align.fitCandidate(inverseFit ? to : from, inverseFit ? from : to, {
         reflection: edit.reflectionPolicy, reflected, minPoints: LANDMARKS_NEEDED,
         sourceBounds: {width: a.imagePx.x * pixelScale(a, mode).x,
           height: a.imagePx.y * pixelScale(a, mode).y},
         targetBounds: {width: b.imagePx.x * pixelScale(b, mode).x,
           height: b.imagePx.y * pixelScale(b, mode).y},
       });
+      if (inverseFit && candidate.fit) {
+        const transform = Align.invert(candidate.fit.transform);
+        candidate.fit = transform ? {...candidate.fit, transform, scale: Align.scale(transform),
+          angleDeg: Align.angleDeg(transform), rms: Align.residual(transform, from, to)} : null;
+      }
       const renderer = candidate.fit ? rendererForPair(sid, {mode, transform: candidate.fit.transform}) : {supported: false};
       if (candidate.status === "valid" && !renderer.supported) {
         candidate.status = "invalid";
@@ -1267,6 +1408,9 @@
         (compare.pendingRequest && compare.pendingRequest.kind !== "sync") || !spatialGroupReady("edit");
       align.classList.toggle("active", landmarking);
       align.setAttribute("aria-pressed", String(landmarking));
+      $("compare-load-landmarks").disabled = !landmarkFilesReady();
+      $("compare-save-landmarks").disabled = !landmarkFilesReady() ||
+        !compare.members.every((sid) => compare.pairs.get(sid)?.fit);
 
       let status;
       if (compare.pendingNudge) status = "Adjusting alignment…";
@@ -1582,6 +1726,31 @@
     }
 
     function wireCompareInteractions() {
+      $("compare-save-landmarks").onclick = () => {
+        try {
+          const file = alignmentDocument();
+          // Use the pane's download path, including Agent export naming.
+          frames.get(compare.anchorSid).contentWindow.downloadJsonFile(file, "comparison.landmarks.json", "application/json");
+        } catch (error) { showError(error.message); }
+      };
+      const input = $("compare-landmark-file");
+      let selectedGroup;
+      const groupVersion = () => JSON.stringify([compare.groupSessionId, compare.groupEpoch, compare.committedRevision]);
+      $("compare-load-landmarks").onclick = () => {
+        selectedGroup = groupVersion();
+        input.value = "";
+        input.click();
+      };
+      input.onchange = async () => {
+        const file = input.files?.[0], version = selectedGroup;
+        if (!file) return;
+        try {
+          if (file.size > 65536) throw new Error("Landmark files must be 64 KiB or smaller.");
+          const contents = JSON.parse(await file.text());
+          if (version !== groupVersion()) throw new Error("The comparison changed while the file was opening.");
+          loadAlignmentDocument(contents);
+        } catch (error) { showError(error.message); }
+      };
       $("compare-picker").addEventListener("keydown", (event) => {
         if (event.key === "Escape") {
           event.preventDefault();
@@ -1665,7 +1834,7 @@
       clearPendingRequest, syncFromAnchor, requestGroup, transactionCurrent,
       requestGroupSoon, finishGroupRequest, receiveViewportState, sendLandmarkMode,
       snapshotAlignment, restoreSnapshot, startLandmarks, validLandmarkMessage,
-      landmarkCommitReady, commitLandmarkEdit, finishLandmarks, clearAlignment,
+      landmarkCommitReady, commitLandmarkEdit, finishLandmarks, clearAlignment, alignmentDocument, loadAlignmentDocument,
       fitPair, receiveLandmarkPoints, formatDeltaUm, formatRms,
       alignmentDeltaLabel, broadcastCompareState, nudgeAlignment, clearNudgeCommands,
       dispatchNextNudge, applyNudgeDelta, receiveNudgeReply, receiveDragNudge,

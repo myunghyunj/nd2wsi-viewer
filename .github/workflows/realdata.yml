@@ -4,6 +4,11 @@ name: realdata
 # release, checksum-verified by the fetch script. This gate runs the tests
 # that need them, on demand and before a release.
 on:
+  workflow_call:
+    inputs:
+      ref:
+        required: true
+        type: string
   workflow_dispatch:
     inputs:
       ref:
@@ -24,8 +29,8 @@ jobs:
         with:
           ref: ${{ inputs.ref || github.ref }}
           persist-credentials: false
-      - name: Verify the manual gate targets the exact commit
-        if: github.event_name == 'workflow_dispatch'
+      - name: Verify the requested commit
+        if: inputs.ref != ''
         env:
           REQUESTED_REF: ${{ inputs.ref }}
         run: |

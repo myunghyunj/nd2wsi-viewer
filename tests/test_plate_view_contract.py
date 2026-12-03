@@ -39,7 +39,7 @@ def test_well_headers_and_view_menu_are_loaded_and_wired():
     assert 'ev.key === "End"' in app
     assert 'menu.addEventListener("focusout"' in app
     assert 'ev.relatedTarget !== btn' in app
-    assert app.count('ev.target.closest?.("#tb-plate-view, #plate-view-menu")') == 4
+    assert '#tb-plate-view, #plate-view-menu, #scene-picker, #scene-picker-menu' in app
 
 
 def test_singleton_axes_default_hidden_and_cannot_start_useless_work():

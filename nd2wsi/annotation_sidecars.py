@@ -228,7 +228,7 @@ def annotations_sidecar(
             if not _legacy_sidecar_matches(old, source_name, home):
                 note = (
                     f"legacy annotation sidecar {old.name} was not imported "
-                    "because its source is ambiguous"
+                    f"because its source is ambiguous. To attach its marks, use Import with {old}."
                 )
                 if note not in meta.setdefault("notes", []):
                     meta["notes"].append(note)
@@ -301,6 +301,18 @@ def plate_annotations_sidecar(
     )
 
 
+def confocal_plane_selection(meta: dict[str, Any], frame: tuple[int, int, int]) -> dict[str, int]:
+    """Map a stack's local site zero back to its position in the source container."""
+    t, p, z = frame
+    selection = meta.get("selection")
+    sites = int((meta.get("plate") or {}).get("P", 1) or 1)
+    if p == 0 and sites <= 1 and isinstance(selection, dict):
+        series = selection.get("p")
+        if type(series) is int:
+            p = series
+    return {"t": t, "p": p, "z": z}
+
+
 def confocal_annotations_sidecar(
     path: str | Path, attrs: dict[str, Any], frame: tuple[int, int, int],
 ) -> tuple[Path, Path | None]:
@@ -314,30 +326,14 @@ def confocal_annotations_sidecar(
     or merge it) into a missing plane document. Discovery itself must remain
     read-only for Agent window snapshots.
     """
-    t, p, z = frame
     meta = attrs["nd2wsi"]
-    base_sel = meta.get("selection")
-    plate_p = int((meta.get("plate") or {}).get("P", 1) or 1)
-    effective_p = (
-        int(base_sel["p"])
-        if (
-            p == 0
-            and plate_p <= 1
-            and isinstance(base_sel, dict)
-            and isinstance(base_sel.get("p"), int)
-            and not isinstance(base_sel.get("p"), bool)
-        )
-        else p
-    )
-    selected = {
-        **attrs,
-        "nd2wsi": {**meta, "selection": {"t": t, "p": effective_p, "z": z}},
-    }
+    selection = confocal_plane_selection(meta, frame)
+    selected = {**attrs, "nd2wsi": {**meta, "selection": selection}}
     legacy: list[Path] = []
     canonical = annotations_sidecar(path, selected, migrate=False, legacy_paths=legacy)
     if canonical.exists():
         return canonical, None
-    shared = plate_annotations_sidecar(path, attrs, effective_p, create_directory=False)
+    shared = plate_annotations_sidecar(path, attrs, selection["p"], create_directory=False)
     if shared.is_file() and not shared.is_symlink():
         return canonical, shared
     return canonical, legacy[0] if legacy else None

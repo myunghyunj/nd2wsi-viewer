@@ -315,8 +315,8 @@
       activeFailed = false;
     }
 
-    function init(initialQuery) {
-      resetState(initialQuery);
+    function init(initialQuery, options) {
+      resetState(initialQuery, options);
     }
 
     function getActiveQuery() {
@@ -362,7 +362,7 @@
         !Array.isArray(event?.tiles) ||
         (event.tiles.length > 0 && event.tiles.every((tile) => isActiveTile(item, tile, activeQuery)));
       if (hasActiveTile) {
-        drawnActive = true;
+        if (event?.tiles?.length) drawnActive = true;
         dirtySinceDraw = false;
       }
       if (rendering) {
@@ -446,6 +446,11 @@
     return {
       init,
       getActiveQuery,
+      isPainted(query) {
+        // The scheduler also completes resets for offscreen or missing items.
+        // A capture needs a draw containing tiles from this revision.
+        return !disposed && drawnActive && paintedQuery === normalizeQuery(query);
+      },
       isRendering,
       request,
       onTileLoaded,

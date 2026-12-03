@@ -153,7 +153,7 @@ def test_failed_registration_closes_single_file(cache_file, monkeypatch):
         result = original(path)
         opened.append(result[0])
         return result
-    def fail(*args):
+    def fail(*args, **kwargs):
         raise OSError("sidecar unavailable")
     monkeypatch.setattr(convert_module, "open_store", tracked)
     monkeypatch.setattr(server, "annotations_sidecar", fail)
