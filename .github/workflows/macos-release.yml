@@ -38,6 +38,7 @@ jobs:
     env:
       REQUESTED_REF: ${{ inputs.ref }}
       MACOSX_DEPLOYMENT_TARGET: '12.0'
+      MACOS_SIGNING_MODE: ad-hoc
       SPARKLE_SHA256: 52bf9e88cdd972fc0c81501377a880e90d47031bd8ca5462488f843e2609e192
     steps:
       - name: Require an exact source SHA and native Apple Silicon
@@ -99,6 +100,7 @@ jobs:
           PY
           echo "SPARKLE_FRAMEWORK=$sparkle_dir/Sparkle.framework" >> "$GITHUB_ENV"
       - name: Configure macOS signing keychain and notarization credentials
+        if: github.event_name == 'workflow_dispatch'
         env:
           MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
           MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}

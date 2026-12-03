@@ -558,17 +558,35 @@ def test_nsis_upgrade_reparse_normalization_and_uninstfinalize():
 
 
 def test_workflows_pin_uv_nsis_and_gate_pr_signing():
-    for wf in (".github/workflows/ci.yml", ".github/workflows/realdata.yml"):
-        doc = yaml.safe_load((ROOT / wf).read_text(encoding="utf-8"))
+    workflows = {
+        path.name: yaml.safe_load(path.read_text(encoding="utf-8"))
+        for path in (ROOT / ".github/workflows").glob("*.yml")
+    }
+    for wf, doc in workflows.items():
         for job in doc["jobs"].values():
+            if "uses" in job:
+                # Local reusable jobs run the steps in the referenced workflow.
+                assert job["uses"] in {f"./.github/workflows/{name}" for name in workflows}
+                continue
             for step in job["steps"]:
                 if str(step.get("uses", "")).startswith("astral-sh/setup-uv@"):
                     assert step.get("with", {}).get("version") == "0.12.10", f"Unpinned uv in {wf}"
 
+    for job_name, callee in (("macos-realdata", "realdata.yml"), ("macos-beta", "macos-release.yml")):
+        job = workflows["ci.yml"]["jobs"][job_name]
+        assert job["uses"] == f"./.github/workflows/{callee}"
+        assert job["if"] == "github.event_name == 'pull_request'"
+        assert job["with"]["ref"] == "${{ github.event.pull_request.head.sha }}"
+        assert "secrets" not in job
+    mac_build = workflows["macos-release.yml"]["jobs"]["build"]
+    assert mac_build["env"]["MACOS_SIGNING_MODE"] == "ad-hoc"
+    credential_step = next(step for step in mac_build["steps"] if "MACOS_CERT_P12_BASE64" in step.get("env", {}))
+    assert credential_step["if"] == "github.event_name == 'workflow_dispatch'"
+
     win_yml = (ROOT / ".github/workflows/windows.yml").read_text(encoding="utf-8")
     assert "choco install nsis" not in win_yml
     assert "ba63dffc4410ee89193e1cb5a41989991bd77c61068da17e3156d136b7b0b3d8" in win_yml
-    win_doc = yaml.safe_load(win_yml)
+    win_doc = workflows["windows.yml"]
     auth_step = next(
         s for s in win_doc["jobs"]["build"]["steps"] if s.get("id") == "authenticode"
     )
