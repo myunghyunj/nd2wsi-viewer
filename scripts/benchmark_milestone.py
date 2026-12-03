@@ -1689,8 +1689,13 @@ def child_milestone_roundtrip(spec: dict[str, Any]) -> dict[str, Any]:
                             "color": "#00ff88",
                         }
                     ]
+                    annotation_url = f"/s/{roi_sid}/api/annotations"
+                    status, existing, _ = _http_request(base, "GET", annotation_url)
+                    if status != 200:
+                        raise RuntimeError(f"Could not load reopened ROI annotations ({status})")
                     code_save, save_raw, _ = _http_request(
-                        base, "POST", f"/s/{roi_sid}/api/annotations", {"items": ann_items}
+                        base, "POST", annotation_url,
+                        {"items": ann_items, "expected_revision": json.loads(existing)["revision"]},
                     )
                     if code_save != 200:
                         raise RuntimeError(

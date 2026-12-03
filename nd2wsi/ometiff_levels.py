@@ -157,34 +157,29 @@ def _group_logical_series(
     decreasing-resolution pages were written as separate top-level series without
     ``subfiletype=1``.
     """
-    raw_series = [s for s in tf.series if getattr(s, "pages", None) and not _is_associated_series(s)]
-    if not raw_series:
-        raw_series = [s for s in tf.series if getattr(s, "pages", None)]
-    if not raw_series:
+    # Keep the OME Image paired with its source series before removing any
+    # thumbnail/overview series. A filtered list has different indices.
+    series_records = [
+        (s, list(s.levels), ome_images[i] if i < len(ome_images) else None)
+        for i, s in enumerate(tf.series) if getattr(s, "pages", None)
+    ]
+    if not series_records:
         raise ValueError("TIFF file contains no readable image series")
+    grouped = [record for record in series_records if not _is_associated_series(record[0])] or series_records
+    if len(ome_images) > 1:
+        return [record for record in grouped if record[2] is not None] or grouped
 
-    # Multi-image OME-TIFF: each series corresponds to an OME <Image> scene
-    if len(ome_images) > 1 and len(raw_series) >= len(ome_images):
-        grouped = []
-        for idx in range(len(ome_images)):
-            s = raw_series[idx]
-            grouped.append((s, list(s.levels), ome_images[idx]))
-        return grouped
-
-    s0 = raw_series[0]
-    ome0 = ome_images[0] if ome_images else None
+    s0, _, ome0 = grouped[0]
+    raw_series = [s for s, _, _ in grouped]
     if len(raw_series) == 1 and len(ome_images) == 1 and len(s0.levels) == 1:
         expanded = _expand_multipoint_ome_pages(tf, s0, ome0)
         if expanded is not None:
             return expanded
 
-    if len(s0.levels) > 1 or len(raw_series) == 1 or len(ome_images) > 1:
-        if len(ome_images) <= 1 and len(s0.levels) > 1:
-            return [(s0, list(s0.levels), ome0)]
-        return [
-            (s, list(s.levels), ome_images[i] if i < len(ome_images) else None)
-            for i, s in enumerate(raw_series)
-        ]
+    if len(s0.levels) > 1:
+        return [grouped[0]]
+    if len(raw_series) == 1:
+        return grouped
 
     # Single-level s0 with multiple top-level series and <=1 OME <Image>:
     # Check whether subsequent series form a decreasing-resolution pyramid of s0.
@@ -223,10 +218,7 @@ def _group_logical_series(
         if len(pyr_levels) > 1 and not non_pyramid:
             return [(s0, pyr_levels, ome0)]
 
-    return [
-        (s, list(s.levels), ome_images[i] if i < len(ome_images) else None)
-        for i, s in enumerate(raw_series)
-    ]
+    return grouped
 
 
 # ---------------------------------------------------------------------------
@@ -284,8 +276,6 @@ def _decode_page_segment(page: Any, raw_bytes: bytes, seg: int, tables: dict[str
                 "reading compressed TIFF tiles requires 'imagecodecs': pip install imagecodecs"
             ) from exc
         raise
-    if decoded.dtype == np.bool_:
-        return decoded.astype(np.uint8) * 255
     return np.asarray(decoded, dtype=out_dtype)
 
 
@@ -945,8 +935,6 @@ def _series_2d_to_cyx(series: Any, layout: _ParsedSeriesLayout, *, z_idx: int = 
                         coords.append(0)
                 p_flat = int(np.ravel_multi_index(coords, lead_shape))
                 arr_p = np.asarray(series.pages[p_flat].asarray())
-                if arr_p.dtype == np.bool_:
-                    arr_p = arr_p.astype(np.uint8) * 255
                 planes.append(np.asarray(arr_p, dtype=layout.dtype))
             return np.ascontiguousarray(np.stack(planes, axis=0))
 
@@ -1034,8 +1022,6 @@ def _series_2d_to_cyx(series: Any, layout: _ParsedSeriesLayout, *, z_idx: int = 
 
 
 def _page_array_to_cyx(arr: np.ndarray, axes: str, layout: _ParsedSeriesLayout) -> np.ndarray:
-    if arr.dtype == np.bool_:
-        arr = arr.astype(np.uint8) * 255
     # Squeeze any unit axes outside C/S/Y/X, plus any singleton C/S when both exist.
     for i in range(len(axes) - 1, -1, -1):
         if axes[i] not in ("C", "S", "Y", "X") and arr.shape[i] == 1:
@@ -1256,6 +1242,21 @@ def _can_lazy_stream_untiled(
     return (comp0 == 1) or (strip_bytes0 <= limit)
 
 
+def _apply_tiff_photometric(attrs: dict[str, Any], layout: _ParsedSeriesLayout) -> None:
+    """Declare white-zero presentation separately from stored samples."""
+    if not layout.white_is_zero:
+        return
+    meta = attrs["nd2wsi"]
+    meta["white_is_zero"] = True
+    bits = layout.bits_per_sample
+    if layout.dtype.kind == "u" and bits is not None and 0 < bits <= layout.dtype.itemsize * 8:
+        meta["tiff_bits_per_sample"] = bits
+        maximum = float((1 << bits) - 1)
+        attrs["omero"]["channels"][0]["window"] = {
+            "start": 0.0, "end": maximum, "min": 0.0, "max": maximum,
+        }
+
+
 def _build_direct_plane_attrs(
     *,
     layout: _ParsedSeriesLayout,
@@ -1266,6 +1267,7 @@ def _build_direct_plane_attrs(
     notes: list[str],
     magnification: float | None,
     cal_source: str,
+    partial_axes: dict[str, float] | None = None,
     shapes: list[tuple[int, int]],
     tile: int,
     windows: list[dict[str, float]],
@@ -1284,8 +1286,9 @@ def _build_direct_plane_attrs(
         selection=selection,
         notes=notes,
         magnification=magnification,
-        calibration_source=cal_source if pixel_size_um else "unknown",
+        calibration_source=cal_source,
     )
-    attrs = build_group_attrs(src_info, shapes, tile, windows)
+    attrs = build_group_attrs(src_info, shapes, tile, windows, partial_axes=partial_axes)
+    _apply_tiff_photometric(attrs, layout)
     attrs["nd2wsi"]["direct"] = True
     return attrs

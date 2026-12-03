@@ -162,6 +162,9 @@
         <option value="relative">Relative · display only</option>
       </select>
       <output id="compare-orientation-state" aria-live="polite"></output>
+      <button id="compare-save-landmarks" class="compare-control text-control" type="button">Save landmarks</button>
+      <button id="compare-load-landmarks" class="compare-control text-control" type="button">Load landmarks</button>
+      <input id="compare-landmark-file" type="file" accept=".json,application/json" hidden>
       <span id="compare-orientation-hint">Reference stays fixed · display only</span>
     </div>
     <div id="compare-landmarks" class="compare-row landmark-panel" hidden>
@@ -218,6 +221,7 @@
 </section>
 <script src="static/update-card-v1.js"></script>
 <script src="static/shell-compare-v1.js"></script>
+<script src="static/view-bookmarks-v1.js"></script>
 <script src="static/shell-v1.js"></script>
 <script src="static/window-controls-v1.js"></script>
 </body>

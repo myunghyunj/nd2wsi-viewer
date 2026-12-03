@@ -774,6 +774,8 @@ def test_nd2_export_gating_and_reason_for_float32_raster_and_uint16(
     )
     u16_path = tmp_path / "raw_16bit.ome.tif"
     tifffile.imwrite(u16_path, np.full((64, 64), 1000, dtype=np.uint16))
+    u64_path = tmp_path / "counts_64bit.tif"
+    tifffile.imwrite(u64_path, np.full((64, 64), 2**53 + 1, dtype=np.uint64))
     png_path = tmp_path / "snapshot.png"
     Image.fromarray(np.zeros((64, 64, 3), dtype=np.uint8)).save(png_path)
 
@@ -787,6 +789,12 @@ def test_nd2_export_gating_and_reason_for_float32_raster_and_uint16(
         assert info_f32["nd2Export"] is False
         assert "float32" in info_f32["nd2ExportReason"]
         assert "TIFF" in info_f32["nd2ExportReason"]
+        assert info_f32["tiffExport"]
+
+        _, op_u64 = _http_json(f"{base}/api/open", method="POST", payload={"path": str(u64_path)})
+        _, info_u64 = _http_json(f"{base}/s/{op_u64['sid']}/api/info")
+        assert not info_u64["tiffExport"] and not info_u64["nd2Export"]
+        assert "uint64" in info_u64["tiffExportReason"]
 
         _, op_u16 = _http_json(f"{base}/api/open", method="POST", payload={"path": str(u16_path)})
         _, info_u16 = _http_json(f"{base}/s/{op_u16['sid']}/api/info")

@@ -172,7 +172,7 @@ def test_shared_261_sidecars_are_preserved_without_merging(confocal_path, tmp_pa
         assert a["path"] != b["path"]
         assert Path(a["path"]).read_bytes() == original
         assert Path(b["path"]).read_bytes() == original
-        request(base, route + "&z=0", {"items": [], **({"expected_revision": a["revision"]} if session else {})})
+        request(base, route + "&z=0", {"items": [], "expected_revision": a["revision"]})
         assert request(base, route + "&z=0")["items"] == []
         assert request(base, route + "&z=1")["items"] == [{"id": "shared"}]
         assert shared.read_bytes() == original

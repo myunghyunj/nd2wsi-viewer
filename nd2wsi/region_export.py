@@ -20,6 +20,7 @@ from . import render
 from .annotation_sidecars import slide_stem
 from .direct_common import _parse_cyx_index
 from .metal import reduce2x_cpu
+from .render_export import ome_pixel_type
 
 JOB_RE = re.compile(r"\A[A-Za-z0-9_-]{1,40}\Z")
 
@@ -246,6 +247,11 @@ def prepare_export(
 
     meta = state.attrs["nd2wsi"]
     fmt = (query.get("format") or ["nd2"])[0].lower()
+    if fmt in ("tif", "tiff") and "dtype" in meta:
+        try:
+            ome_pixel_type(meta["dtype"])
+        except ValueError as exc:
+            raise ExportRequestError(str(exc)) from exc
     is_overview_degraded = meta.get("kind") == "overview-degraded"
     if fmt == "nd2" and is_overview_degraded:
         raise ExportRequestError(

@@ -13,6 +13,14 @@ from nd2wsi import app, window_launch, window_smoke
 from nd2wsi.window_sessions import create_window_session
 
 
+def test_isolated_session_writes_its_requested_diagnostic_log(tmp_path, monkeypatch):
+    target = tmp_path / "session" / "viewer.log"
+    monkeypatch.setenv("ND2WSI_LOG_FILE", str(target))
+    app._dlog("isolated session")
+    assert app.log_path() == target
+    assert "isolated session" in target.read_text(encoding="utf-8")
+
+
 @pytest.mark.parametrize("failure", [None, "unclosed", "reused-identity", "wrong-pid", "timeout"])
 def test_independent_smoke_uses_real_bridge_launch_and_only_owns_its_child(monkeypatch, tmp_path, failure):
     monkeypatch.setattr(sys, "platform", "win32")

@@ -47,6 +47,9 @@ _UPDATER_COORDINATOR = None
 
 def log_path() -> Path:
     """A user-writable log location, including a portable Windows launch."""
+    override = os.environ.get("ND2WSI_LOG_FILE")
+    if override:
+        return Path(override).expanduser()
     if sys.platform == "win32":
         root = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
         return root / APP_NAME / "Logs" / f"{APP_NAME}.log"

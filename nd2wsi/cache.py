@@ -75,9 +75,10 @@ _EXFAT_10MS_NS = 10_000_000
 _COARSE_1S_NS = 1_000_000_000
 _FAT_2S_NS = 2_000_000_000
 
-# A lock names the machine and boot that took it. A drive carried to
-# another computer brings its lockfiles along, and a pid from the other
-# machine means nothing here: the builder cannot be alive on this side.
+# A lock names the machine and boot that took it. A remote PID cannot be
+# checked locally. A current builder holds its kernel arbiter for its whole
+# lifetime, including on shared volumes supporting cross-host locks. After a
+# drive is moved or a builder exits, only the compatibility JSON remains.
 # The same goes for a lock from before a reboot. Each window is its own
 # process, so both names must agree across every process of one boot, or
 # one window's sweep deletes another's live build: the machine is named by
@@ -714,8 +715,9 @@ class CacheLock:
     """One build per source and selection, across processes.
 
     The JSON lockfile beside the container remains the public protocol for
-    older nd2wsi-viewer builds.  Current builds additionally serialize each
-    inspect/claim transaction with a persistent kernel-locked arbiter inode.
+    older nd2wsi-viewer builds. A current writer holds the persistent kernel
+    arbiter from its claim through its final release, including while it is
+    idle between writes. Other writers and cleanup both acquire that arbiter.
     A stale JSON lock is claimed in place through an open descriptor, and
     release writes a stale tombstone through that same descriptor instead of
     unlinking by pathname. Consequently current-build contenders cannot remove
@@ -859,9 +861,8 @@ class CacheLock:
         if info.get("released") is True:
             return True
         if _taken_elsewhere(info):
-            # taken on another machine or before a reboot: its process
-            # cannot be running here, and only clock skew argues for a
-            # short grace
+            # Consulted only after checking the lifetime arbiter. Allow a
+            # grace period for compatibility claims carried between hosts.
             try:
                 age = time.time() - float(info.get("time", 0))
             except (TypeError, ValueError, OverflowError):
@@ -955,7 +956,8 @@ class CacheLock:
                 finally:
                     if fd is not None:
                         os.close(fd)
-                    self._arbiter.release()
+                    if self._fd is None:
+                        self._arbiter.release()
 
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
@@ -977,72 +979,44 @@ class CacheLock:
             if gen is None or fd is None:
                 return False
             try:
-                self._arbiter.acquire(timeout=5.0, poll=0.05)
-            except (TimeoutError, OSError):
-                return False
-            try:
-                try:
-                    info, _ = self._read_fd(fd)
-                    if info is None or info.get("gen") != gen:
-                        return False
-                    info["time"] = time.time()
-                    self._write_fd(fd, json.dumps(info).encode())
-                    return self._path_is_fd(fd)
-                except OSError:
+                info, _ = self._read_fd(fd)
+                if info is None or info.get("gen") != gen:
                     return False
-            finally:
-                self._arbiter.release()
+                info["time"] = time.time()
+                self._write_fd(fd, json.dumps(info).encode())
+                return self._path_is_fd(fd)
+            except OSError:
+                return False
 
     def release(self) -> None:
         with self._mutex:
             gen, fd = self._gen, self._fd
             if gen is None or fd is None:
                 return
-            # Serialize the tombstone with current-build claim attempts. If the
-            # arbiter is unavailable, close locally without writing: a contender
-            # may already have this same inode open, and an unsynchronized late
-            # truncate could corrupt its successor claim. That rare path fails
-            # closed (the live-PID JSON remains until process exit) but must not
-            # prevent outer cleanup such as releasing the plate session lock.
-            arbiter_acquired = False
             try:
+                info, _ = self._read_fd(fd)
+                if info is not None and info.get("gen") == gen:
+                    info.update({"pid": None, "time": time.time(), "released": True})
+                    self._write_fd(fd, json.dumps(info).encode())
+            except OSError:
+                # Invalidate this owned inode before releasing the arbiter so
+                # a failed tombstone write cannot strand a live-PID claim.
                 try:
-                    self._arbiter.acquire(timeout=30.0, poll=0.05)
-                    arbiter_acquired = True
-                except (TimeoutError, OSError):
-                    pass
-                if arbiter_acquired:
-                    try:
-                        info, _ = self._read_fd(fd)
-                        if info is not None and info.get("gen") == gen:
-                            # Keep the pathname/inode intact and make it immediately
-                            # reclaimable by both current and legacy builds. Writing
-                            # through ``fd`` cannot affect a successor that replaced it.
-                            info.update(
-                                {"pid": None, "time": time.time(), "released": True}
-                            )
-                            self._write_fd(fd, json.dumps(info).encode())
-                    except OSError:
-                        # With the arbiter held, invalidating this exact inode is
-                        # safe; the malformed-lock grace can then reclaim it.
-                        try:
-                            os.ftruncate(fd, 0)
-                            set_fd_times(fd, 0, 0)
-                        except OSError:
-                            pass
-            finally:
-                try:
-                    if arbiter_acquired:
-                        self._arbiter.release()
+                    os.ftruncate(fd, 0)
+                    set_fd_times(fd, 0, 0)
                 except OSError:
                     pass
-                finally:
-                    self._gen = None
-                    self._fd = None
-                    try:
-                        os.close(fd)
-                    except OSError:
-                        pass
+            finally:
+                self._gen = None
+                self._fd = None
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+                try:
+                    self._arbiter.release()
+                except OSError:
+                    pass
 
     def __enter__(self) -> CacheLock:
         self.acquire()
@@ -1259,6 +1233,20 @@ def _sweep_lock_candidates(caches_dir: Path, family: str) -> list[CacheLock]:
     return candidates
 
 
+def _sweep_has_live_claim(locks: list[CacheLock]) -> bool:
+    """Check compatibility claims after acquiring all existing kernel arbiters."""
+    for lock in locks:
+        try:
+            lock_st = os.lstat(filesystem_path(lock.path))
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return True
+        if not CacheLock._stale_info(lock._read(), lock_st.st_mtime):
+            return True
+    return False
+
+
 def _final_cache_present(caches_dir: Path, family: str) -> bool:
     """True when ``family`` exists as a real, non-symlink file or directory."""
     candidates: list[Path] = []
@@ -1351,36 +1339,7 @@ def sweep_stale_builds(
                             break
                     if contended:
                         continue
-                    live = False
-                    unreadable = False
-                    for lock in locks:
-                        try:
-                            lock_st = os.lstat(filesystem_path(lock.path))
-                        except FileNotFoundError:
-                            continue
-                        except OSError:
-                            unreadable = True
-                            break
-                        info = lock._read()
-                        if info is None:
-                            if not CacheLock._stale_info(None, lock_st.st_mtime):
-                                live = True
-                                break
-                        elif info.get("released") is True:
-                            continue
-                        elif _taken_elsewhere(info):
-                            continue
-                        else:
-                            try:
-                                if process_is_alive(int(info.get("pid", -1))):
-                                    live = True
-                                    break
-                            except (ProcessLookupError, ValueError, TypeError, OverflowError):
-                                pass
-                            except PermissionError:
-                                live = True
-                                break
-                    if unreadable or live:
+                    if _sweep_has_live_claim(locks):
                         continue
                 try:
                     if os.path.lexists(filesystem_path(base)):
@@ -1453,37 +1412,7 @@ def sweep_stale_builds(
                         break
                 if contended:
                     continue  # another local process is actively coordinating this family
-                live = False
-                unreadable = False
-                for lock in locks:
-                    try:
-                        lock_st = os.lstat(filesystem_path(lock.path))
-                    except FileNotFoundError:
-                        continue
-                    except OSError:
-                        unreadable = True
-                        break  # unreadable lockfile: assume build may still be active
-                    info = lock._read()
-                    if info is None:
-                        # Momentarily empty/unreadable while being written: honor 30s grace.
-                        if not CacheLock._stale_info(None, lock_st.st_mtime):
-                            live = True
-                            break
-                    elif info.get("released") is True:
-                        continue
-                    elif _taken_elsewhere(info):
-                        continue  # a builder on another machine or boot is not running here
-                    else:
-                        try:
-                            if process_is_alive(int(info.get("pid", -1))):
-                                live = True
-                                break
-                        except (ProcessLookupError, ValueError, TypeError, OverflowError):
-                            pass
-                        except PermissionError:
-                            live = True
-                            break
-                if unreadable or live:
+                if _sweep_has_live_claim(locks):
                     continue
             if is_replaced and not _final_cache_present(caches_dir, family):
                 # Preserve sole backup if commit crashed between the two renames.

@@ -1,12 +1,24 @@
 name: macos-release
 
 on:
+  workflow_call:
+    inputs:
+      ref:
+        required: true
+        type: string
+      native_gui:
+        type: boolean
+        default: false
   workflow_dispatch:
     inputs:
       ref:
         description: Exact 40-character commit SHA to build
         required: true
         type: string
+      native_gui:
+        description: Exercise the DMG in a fresh Agent window (requires an active macOS desktop)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -26,6 +38,7 @@ jobs:
     env:
       REQUESTED_REF: ${{ inputs.ref }}
       MACOSX_DEPLOYMENT_TARGET: '12.0'
+      MACOS_SIGNING_MODE: ad-hoc
       SPARKLE_SHA256: 52bf9e88cdd972fc0c81501377a880e90d47031bd8ca5462488f843e2609e192
     steps:
       - name: Require an exact source SHA and native Apple Silicon
@@ -87,6 +100,7 @@ jobs:
           PY
           echo "SPARKLE_FRAMEWORK=$sparkle_dir/Sparkle.framework" >> "$GITHUB_ENV"
       - name: Configure macOS signing keychain and notarization credentials
+        if: github.event_name == 'workflow_dispatch'
         env:
           MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
           MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
@@ -347,3 +361,76 @@ jobs:
             security delete-keychain "$MACOS_SIGNING_KEYCHAIN" || rm -f "$MACOS_SIGNING_KEYCHAIN"
           fi
           rm -rf "$RUNNER_TEMP/notary" "$RUNNER_TEMP/signing-cert.p12"
+
+  native-gui:
+    if: inputs.native_gui
+    needs: build
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: macos-arm64-release
+          path: dist/macos
+      - name: Fetch disposable real ND2 fixtures
+        run: python3 scripts/fetch_testdata.py --dest "$RUNNER_TEMP/gui-fixtures"
+      - uses: astral-sh/setup-uv@v5
+        with:
+          version: '0.12.10'
+          python-version: '3.13'
+      - name: Prepare the disposable viewing cache for the read-only Agent window
+        run: |
+          uv run --frozen python - "$RUNNER_TEMP/gui-fixtures/example_cell.nd2" <<'PY'
+          import sys
+          from pathlib import Path
+          from nd2wsi.convert import ensure_cache, existing_cache_store
+
+          source = Path(sys.argv[1])
+          cache = ensure_cache(source)
+          assert existing_cache_store(source, read_only=True) == cache, cache
+          PY
+      - name: Exercise the downloaded app in WKWebView
+        timeout-minutes: 4
+        working-directory: dist/macos
+        shell: bash
+        env:
+          ND2WSI_WINDOW_SESSION_ROOT: ${{ runner.temp }}/gui-sessions
+        run: |
+          shasum -a 256 -c nd2wsi-viewer.dmg.sha256
+          mount_dir=$(mktemp -d "$RUNNER_TEMP/gui-dmg.XXXXXX")
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount_dir" nd2wsi-viewer.dmg
+          trap 'hdiutil detach "$mount_dir"' EXIT
+          "$mount_dir/nd2wsi-viewer.app/Contents/MacOS/nd2wsi-viewer" \
+            --agent-window --gui-smoke "$RUNNER_TEMP/gui-fixtures/example_cell.nd2" \
+            --smoke-report gui-smoke.json 2>&1 | tee gui-smoke.log
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          report = json.loads(Path('gui-smoke.json').read_text())
+          session = report['window_context']
+          assert report['ok'] and report['slide'] and report['bridge'], report
+          assert session['role'] == 'agent' and session['id'], session
+          assert report['native_keyboard']['status'] == 'passed', report['native_keyboard']
+          PY
+      - name: Package the verified local Mac beta
+        if: github.event_name == 'pull_request'
+        run: |
+          uv run --frozen python qa/package_mac_beta.py "$RUNNER_TEMP/gui-fixtures" "$GITHUB_WORKSPACE/dist/macos" "$RUNNER_TEMP/nd2wsi-macos-beta-kit.zip"
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'pull_request'
+        with:
+          name: macos-beta-kit
+          path: ${{ runner.temp }}/nd2wsi-macos-beta-kit.zip
+          compression-level: 0
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: macos-native-gui-evidence
+          path: dist/macos/gui-smoke.*
+          if-no-files-found: warn

@@ -414,7 +414,10 @@ def _nd2_time_metadata(
         except Exception:
             value = None
         if value is None:
-            value = t * period_ms if period_ms else float(t)
+            # The timeline requires a complete set of measured timestamps.
+            # A recorded nominal period stays available in its own field.
+            times_ms = []
+            break
         times_ms.append(value)
 
     try:

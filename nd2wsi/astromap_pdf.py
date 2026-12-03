@@ -123,7 +123,8 @@ def render_region(plan, region, limit):
                     pixels = render.composite(block, list(range(len(plan.channels))),
                                               [windows[c] for c in plan.channels],
                                               [colors[c] for c in plan.channels], False,
-                                              [gammas[c] for c in plan.channels])
+                                              [gammas[c] for c in plan.channels],
+                                              white_is_zero=plan.attrs["nd2wsi"].get("white_is_zero", False))
                 xx, yy = xi - x0, yi - y0
                 xx1, yy1 = np.minimum(xx + 1, x1 - x0 - 1), np.minimum(yy + 1, y1 - y0 - 1)
                 ax = (xs - xi).astype(np.float32)[None, :, None]

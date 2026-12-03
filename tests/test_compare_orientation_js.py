@@ -144,7 +144,7 @@ for (const [sid, pixel, center] of [
     spanPx: {x:400, y:300}, containerPx: {x:800, y:600},
     physicalScale: {x:pixel/2, y:pixel/2, cosine:0},
   });
-  const frame={dataset:{sid},style:{},contentWindow:{focus(){}},
+  const frame={dataset:{sid},style:{},contentWindow:{focus(){},nd2DisplayedFrameKey:()=>`frame-${sid}`},
     focus(){context.document.activeElement=frame;}};
   context.frames.set(sid,frame);
 }

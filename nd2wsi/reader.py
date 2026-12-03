@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import math
 import mmap as _mmap
+import operator
 import os
 import re
 import stat
@@ -627,8 +628,22 @@ def objective_magnification(f: Any) -> float | None:
     return None
 
 
+def validate_tile_size(tile: int) -> int:
+    """Return a positive integer suitable for pyramid shapes and chunking."""
+    if isinstance(tile, (bool, np.bool_)):
+        raise ValueError("tile size must be a positive integer")
+    try:
+        tile = operator.index(tile)
+    except TypeError:
+        raise ValueError("tile size must be a positive integer") from None
+    if tile < 1:
+        raise ValueError("tile size must be a positive integer")
+    return tile
+
+
 def level_shapes(height: int, width: int, tile: int) -> list[tuple[int, int]]:
     """Halving pyramid level sizes, level 0 first, until one tile covers it."""
+    tile = validate_tile_size(tile)
     shapes = [(height, width)]
     h, w = height, width
     while max(h, w) > tile:
