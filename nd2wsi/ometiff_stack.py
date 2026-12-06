@@ -133,6 +133,7 @@ class _BaseInteractiveStackSource:
         *,
         source_label: str,
         include_selection_p: bool,
+        partial_axes: dict[str, float] | None = None,
         channel_dtypes: list[str] | None = None,
     ) -> None:
         from .convert import build_group_attrs
@@ -154,7 +155,9 @@ class _BaseInteractiveStackSource:
             notes.append(f"{self.Z} z planes, step {self.z_step_um:g} µm")
         elif self.Z > 1:
             notes.append(f"{self.Z} z planes")
-        if self.pixel_size_um is None:
+        if partial_axes:
+            notes.append("only one spatial axis is calibrated; area is in pixels")
+        elif self.pixel_size_um is None:
             notes.append(f"no physical pixel calibration in {source_label} metadata; measurements are in pixels")
         notes.append(f"interactive stack served directly from {source_label}")
 
@@ -170,10 +173,10 @@ class _BaseInteractiveStackSource:
             selection=selection_meta,
             notes=notes,
             magnification=self.magnification,
-            calibration_source=self.calibration_source if self.pixel_size_um else "unknown",
+            calibration_source=self.calibration_source if self.pixel_size_um or partial_axes else "unknown",
             channel_dtypes=channel_dtypes,
         )
-        attrs = build_group_attrs(src_info, shapes, self.tile, windows)
+        attrs = build_group_attrs(src_info, shapes, self.tile, windows, partial_axes=partial_axes)
         meta = attrs["nd2wsi"]
         meta["direct"] = True
         meta["kind"] = "plate"
@@ -398,7 +401,8 @@ class _BaseInteractiveStackSource:
         if col and not self.rgb:
             colors = _apply_col_override(colors, col)
         windows, gammas = render.parse_windows(win, windows)
-        img = render.composite(region, channels, windows, colors, self.rgb, gammas)
+        img = render.composite(region, channels, windows, colors, self.rgb, gammas,
+                               white_is_zero=self.attrs["nd2wsi"].get("white_is_zero", False))
         return render.encode_image(img, fmt)
 
     def prefetch(self, t: int, z: int, k: int) -> None:

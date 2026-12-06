@@ -1169,7 +1169,7 @@ def test_plate_focus_reopen_drift_and_deferred_navigator_gate_sync():
       calls: gateCalls.splice(0),
     };
 
-    // 6. reopenPreservingView: without drift, restored calls resetState(currentQuery).
+    // 6. An unchanged query also waits for fresh pixels after the plate has reopened.
     const reopenCleanPromise = ctx.reopenPreservingView();
     viewerHandlers.get('open').slice().forEach((fn) => fn());
     const afterReopenClean = { calls: gateCalls.splice(0) };
@@ -1218,7 +1218,7 @@ def test_plate_focus_reopen_drift_and_deferred_navigator_gate_sync():
     ]
     assert out["afterReopenClean"]["calls"] == [
         ["resetState", "?win=0%3A64&g=g1&t=1&p=2&z=2", {"painted": False}],
-        ["resetState", "?win=0%3A64&g=g1&t=1&p=2&z=2", None],
+        ["resetState", "?win=0%3A64&g=g1&t=1&p=2&z=2", {"painted": False}],
     ]
 
 

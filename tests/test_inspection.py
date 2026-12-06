@@ -373,3 +373,13 @@ def test_explorer_reveal_preserves_unicode_spaces_and_metacharacters(tmp_path):
     path.unlink()
     with pytest.raises(FileNotFoundError):
         reveal_in_file_manager(path, platform="win32", runner=lambda *_args, **_kw: pytest.fail("opened missing path"))
+
+
+@pytest.mark.parametrize("count", [2**53 - 1, 2**53 + 1, -(2**53 + 1), 2**64 - 1])
+def test_raw_integer_probe_survives_json_in_a_browser(count):
+    st = ViewerState({"0": np.array([[[count]]], dtype="int64" if count < 0 else "uint64")}, {
+        "nd2wsi": {"levels": [{"path": "0", "width": 1, "height": 1}]},
+        "omero": {"channels": [{"label": "Counts"}]},
+    })
+    value = _pixel_payload(st, 0, 0)["values"][0]["value"]
+    assert value == (str(count) if abs(count) >= 2**53 else count)

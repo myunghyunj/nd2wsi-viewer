@@ -277,7 +277,7 @@ def test_2d_sidecar_roundtrip_portability_and_astromap_naming_for_all_tiff_suffi
         code_init, init_ann = _http_json(f"{base}/s/{sid}/api/annotations")
         assert code_init == 200
         assert init_ann["items"] == []
-        assert init_ann["revision"] == "missing"
+        assert init_ann["revision"].startswith("missing@")
 
         code_save, saved = _http_json(
             f"{base}/s/{sid}/api/annotations",
@@ -518,8 +518,11 @@ def test_multiscene_ometiff_stack_isolates_plane_sidecars_and_exports_across_sce
     canon0, _ = confocal_annotations_sidecar(multi_path, {"nd2wsi": {"source": multi_path.name, "selection": {"p": 0}, "plate": {"P": 1}}}, (0, 0, 1))
     canon1, _ = confocal_annotations_sidecar(multi_path, {"nd2wsi": {"source": multi_path.name, "selection": {"p": 1}, "plate": {"P": 1}}}, (0, 0, 1))
     assert canon0 != canon1
-    assert json.loads(canon0.read_text(encoding="utf-8"))["items"][0]["id"] == "scene0-z1"
-    assert json.loads(canon1.read_text(encoding="utf-8"))["items"][0]["id"] == "scene1-z1"
+    for series, path in enumerate((canon0, canon1)):
+        document = json.loads(path.read_text(encoding="utf-8"))
+        assert document["items"][0]["id"] == f"scene{series}-z1"
+        assert document["selection"] == {"t": 0, "p": series, "z": 1}
+        assert document["source"]["seriesIndex"] == series
 
 
 # ---------------------------------------------------------------------------

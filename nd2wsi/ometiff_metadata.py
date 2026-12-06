@@ -224,18 +224,14 @@ def _parse_ome_xml(ome_xml: str | None) -> list[dict[str, Any]]:
             magnification = default_magnification
 
         px_unit = pixels.attrib.get("PhysicalSizeXUnit", "µm")
-        py_unit = pixels.attrib.get("PhysicalSizeYUnit", px_unit)
+        py_unit = pixels.attrib.get("PhysicalSizeYUnit", "µm")
         pz_unit = pixels.attrib.get("PhysicalSizeZUnit", "µm")
 
-        has_px = "PhysicalSizeX" in pixels.attrib
-        has_py = "PhysicalSizeY" in pixels.attrib
-        px_um = _unit_to_um(pixels.attrib.get("PhysicalSizeX"), px_unit) if has_px else None
-        py_um = _unit_to_um(pixels.attrib.get("PhysicalSizeY"), py_unit) if has_py else None
-        if px_um is not None and py_um is None and not has_py:
-            py_um = px_um
-        elif py_um is not None and px_um is None and not has_px:
-            px_um = py_um
-        pixel_size_um = (py_um, px_um) if (px_um is not None and py_um is not None) else None
+        px_um = _unit_to_um(pixels.attrib.get("PhysicalSizeX"), px_unit)
+        py_um = _unit_to_um(pixels.attrib.get("PhysicalSizeY"), py_unit)
+        pixel_size_um = (py_um, px_um) if py_um is not None and px_um is not None else None
+        partial_axes = {axis: value for axis, value in (("x", px_um), ("y", py_um))
+                        if value is not None and pixel_size_um is None}
 
         z_step_um = (
             _unit_to_um(pixels.attrib.get("PhysicalSizeZ"), pz_unit)
@@ -270,6 +266,7 @@ def _parse_ome_xml(ome_xml: str | None) -> list[dict[str, Any]]:
             {
                 "name": (elem.attrib.get("Name") or "").strip() or f"Series {len(images) + 1}",
                 "pixel_size_um": pixel_size_um,
+                **({"axes_um": partial_axes} if partial_axes else {}),
                 "z_step_um": z_step_um,
                 "magnification": magnification,
                 "channels": ch_records,
@@ -518,14 +515,8 @@ def _normalize_dtype(raw_dtype: Any) -> np.dtype:
     dt = np.dtype(raw_dtype).newbyteorder("=")
     if dt == np.dtype(np.bool_):
         return np.dtype(np.uint8)
-    if dt in (np.dtype(np.uint8), np.dtype(np.uint16), np.dtype(np.float32), np.dtype(np.float64)):
+    if np.issubdtype(dt, np.integer) or dt == np.dtype(np.float64):
         return dt
-    if np.issubdtype(dt, np.integer):
-        if dt.itemsize <= 1 and np.issubdtype(dt, np.unsignedinteger):
-            return np.dtype(np.uint8)
-        if dt.itemsize <= 2 and np.issubdtype(dt, np.unsignedinteger):
-            return np.dtype(np.uint16)
-        return np.dtype(np.float32)
     if np.issubdtype(dt, np.floating):
         return np.dtype(np.float32)
     raise NotImplementedError(f"unsupported TIFF pixel dtype {raw_dtype}")
@@ -544,6 +535,8 @@ class _ParsedSeriesLayout:
     shape: tuple[int, ...]
     dtype: np.dtype
     raw_dtype: np.dtype
+    white_is_zero: bool = False
+    bits_per_sample: int | None = None
 
 
 def _parse_series_axes(
@@ -567,8 +560,10 @@ def _parse_series_axes(
     if "Y" not in axes or "X" not in axes:
         raise NotImplementedError(f"TIFF series lacks spatial Y/X axes (shape={shape}, axes={axes!r})")
 
-    page0 = series.pages[0]
+    first = series.pages[0]
+    page0 = getattr(first, "keyframe", None) or first
     photometric = int(getattr(page0, "photometric", 1))
+    bits_per_sample = getattr(page0, "bitspersample", None)
     is_photo_rgb = photometric in (2, 6)  # RGB or YCbCr
 
     ome_chans = (ome_rec or {}).get("channels") or []
@@ -613,31 +608,15 @@ def _parse_series_axes(
     use_s = has_s and (not has_c or s_dim > 1)
     use_c = has_c and not use_s
     samples_raw = s_dim if use_s else (c_dim if use_c else 1)
-    if use_s:
-        if is_photo_rgb and s_dim in (3, 4):
-            rgb = True
-            n_c = 3
-        elif (
-            s_dim in (3, 4)
-            and axes_norm.endswith("S")
-            and len(ome_chans) <= 1
-            and "nd2wsi ROI from " not in (getattr(page0, "description", "") or "")
-        ):
-            rgb = True
-            n_c = 3
-        else:
-            rgb = False
-            n_c = s_dim
-    elif use_c:
-        if c_dim in (3, 4) and is_photo_rgb and len(ome_chans) <= 1:
-            rgb = True
-            n_c = 3
-        else:
-            rgb = False
-            n_c = c_dim
-    else:
-        rgb = False
-        n_c = 1
+    # ExtraSamples 1/2 is associated/unassociated alpha. An unspecified
+    # fourth sample can carry acquisition data, even in a colour TIFF.
+    extra_samples = tuple(int(v) for v in getattr(page0, "extrasamples", ()))
+    rgb = (
+        is_photo_rgb
+        and (use_s or len(ome_chans) <= 1)
+        and (samples_raw == 3 or (samples_raw == 4 and extra_samples in ((1,), (2,))))
+    )
+    n_c = 3 if rgb else samples_raw
 
     supported_axes = {"T", "Z", "C", "Y", "X", "S"}
     for idx, ax in enumerate(axes_norm):
@@ -658,6 +637,8 @@ def _parse_series_axes(
         shape=shape,
         dtype=norm_dt,
         raw_dtype=raw_dt,
+        white_is_zero=photometric == 0 and n_c == 1,
+        bits_per_sample=bits_per_sample if isinstance(bits_per_sample, int) else None,
     )
 
 
@@ -722,6 +703,17 @@ def _resolve_metadata_for_series(
         if tag_px is not None:
             pixel_size_um = tag_px
             cal_source = tag_src
+
+    # OME has per-axis precedence. A calibrated secondary source can supply
+    # a missing axis, even if it disagrees with the axis present in OME.
+    ome_axes = (ome_rec or {}).get("axes_um")
+    if ome_axes:
+        if pixel_size_um is None:
+            cal_source = "ome-xml"
+        else:
+            py, px = pixel_size_um
+            pixel_size_um = ome_axes.get("y", py), ome_axes.get("x", px)
+            cal_source = f"ome-xml + {cal_source}"
 
     if magnification is None:
         for qp in qpi_pages:

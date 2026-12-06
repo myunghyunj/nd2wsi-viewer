@@ -51,6 +51,9 @@ _UPDATER_COORDINATOR = None
 
 def log_path() -> Path:
     """A user-writable log location, including a portable Windows launch."""
+    override = os.environ.get("ND2WSI_LOG_FILE")
+    if override:
+        return Path(override).expanduser()
     if sys.platform == "win32":
         root = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
         return root / APP_NAME / "Logs" / f"{APP_NAME}.log"
@@ -1857,6 +1860,10 @@ def create_app_window(initial: Path | None, window_session=None):
         _inline_traffic_lights(window)
         api._titlebar_drag = _window_chrome.NativeTitlebarDrag(window, logger=_dlog)
         _install_open_files_handler()
+        _window_chrome.install_macos_download_delegate(
+            logger=_dlog,
+            show_alerts=window_session is None or window_session.role != "agent",
+        )
         window.events.shown += lambda: _install_window_menu(api, window)
         _guard_native_close(api, window)
         if not api._updates_disabled:

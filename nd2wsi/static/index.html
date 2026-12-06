@@ -212,6 +212,19 @@
         </div>
         <div class="hint" id="ann-status"></div>
         <input type="file" id="ann-file" accept=".json,.geojson,application/json,application/geo+json" hidden />
+        <details class="view-bookmarks">
+          <summary>View bookmarks</summary>
+          <label for="bookmark-name">Bookmark name</label>
+          <input type="text" id="bookmark-name" maxlength="120" placeholder="e.g. Tumour margin" />
+          <label><input type="checkbox" id="bookmark-include-luts" /> Include LUTs when saving</label>
+          <div class="tool-row">
+            <button type="button" class="btn" id="bookmark-save">Save view…</button>
+            <button type="button" class="btn" id="bookmark-open" aria-keyshortcuts="Shift+B" title="Restore a named view (Shift+B)">Restore view…</button>
+          </div>
+          <button type="button" class="btn" id="bookmark-apply-luts" hidden>Apply saved LUTs</button>
+          <output id="bookmark-status" aria-live="polite"></output>
+          <input type="file" id="bookmark-file" accept=".json,application/json" hidden />
+        </details>
       </div>
     </section>
 
@@ -271,6 +284,7 @@
           <button type="button" id="astromap-export-pdf" class="btn astromap-pdf full" title="Include an SG-layout ROI navigation PDF with vector labels">Export ZIP with PDF</button>
         </div>
         <div id="astromap-status" class="hint" role="status" aria-live="polite"></div>
+        <button type="button" id="astromap-measure" class="btn full" title="Measure area and mean native intensity for every channel">Export measurements CSV</button>
       </div>
     </section>
 
@@ -346,6 +360,7 @@
 <script src="../../static/request-latest-v1.js"></script>
 <script src="../../static/spatial-pane-v1.js"></script>
 <script src="../../static/view-state-v1.js"></script>
+<script src="../../static/view-bookmarks-v1.js"></script>
 <script src="../../static/native-scope-v1.js"></script>
 <div id="lut-type-tooltip" class="lut-tooltip" role="tooltip" hidden>Enter channel minimum, maximum and gamma</div>
 <div id="lut-copy-tooltip" class="lut-tooltip" role="tooltip" hidden>Copy LUT to clipboard</div>
@@ -399,6 +414,7 @@
           <div><dt><kbd data-shortcut>⌘Z</kbd></dt><dd>Undo annotation or ROI edit</dd></div>
           <div><dt><kbd data-shortcut data-redo-shortcut>⌘⇧Z</kbd></dt><dd>Redo annotation or ROI edit</dd></div>
           <div><dt><kbd data-shortcut>⌘⇧E</kbd></dt><dd>Export QuPath GeoJSON</dd></div>
+          <div><dt><kbd data-shortcut>Shift+B</kbd></dt><dd>Restore a view bookmark</dd></div>
           <div><dt><kbd data-shortcut>?</kbd> / <kbd data-shortcut>Esc</kbd></dt><dd>Keyboard shortcuts / close or cancel</dd></div>
         </dl>
       </section>

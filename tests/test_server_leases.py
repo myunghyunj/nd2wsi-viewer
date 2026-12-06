@@ -413,7 +413,9 @@ def browser_save_handler(st, items):
     registry = SlideRegistry()  # browser mode: no window session
     registry.slides[SID] = st
     handler = bare_handler(registry)
-    handler._body_json = lambda limit=None: {"items": items}
+    sidecar = st.annotations_path
+    expected = annotation_workspace.revision(sidecar.read_bytes() if sidecar.exists() else None)
+    handler._body_json = lambda limit=None: {"items": items, "expected_revision": expected}
     replies = []
     handler._json = lambda obj, code=200: replies.append((code, obj))
     handler._error = lambda code, message: replies.append((code, message))
@@ -429,12 +431,13 @@ def test_browser_mode_annotation_save_is_atomic_and_durable(monkeypatch, tmp_pat
     st = state(annotations_path=sidecar)
     handler, replies = browser_save_handler(st, [{"id": "a"}])
     handler._annotations_post(st, {})
-    assert replies == [(200, {"ok": True, "path": str(sidecar), "count": 1})]
+    assert replies == [(200, {"ok": True, "path": str(sidecar), "count": 1,
+                             "revision": annotation_workspace.revision(sidecar.read_bytes())})]
     assert synced
     saved = json.loads(sidecar.read_text(encoding="utf-8"))
     assert saved["items"] == [{"id": "a"}]
     assert saved["coordinate_space"] == "level-0-pixels"
-    assert sorted(p.name for p in tmp_path.iterdir()) == [sidecar.name]
+    assert set(tmp_path.iterdir()) == {sidecar, annotation_workspace.annotation_lock_path(sidecar)}
 
 
 def test_failed_browser_mode_annotation_save_leaves_no_temp_file(monkeypatch, tmp_path):
@@ -450,7 +453,7 @@ def test_failed_browser_mode_annotation_save_leaves_no_temp_file(monkeypatch, tm
     handler._annotations_post(st, {})
     assert replies == [(500, f"could not save {sidecar.name}: disk full")]
     assert sidecar.read_text(encoding="utf-8") == '{"items": ["kept"]}'
-    assert sorted(p.name for p in tmp_path.iterdir()) == [sidecar.name]
+    assert set(tmp_path.iterdir()) == {sidecar, annotation_workspace.annotation_lock_path(sidecar)}
 
 
 class _ClosingRoot(dict):

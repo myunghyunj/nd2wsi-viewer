@@ -220,6 +220,24 @@ function plateAnnotationScope() {
   return state.plate && state.info?.plate?.annotationScope === "plane" ? "plane" : "site";
 }
 
+// Read synchronously from this pane so a delayed viewport message cannot
+// associate clicked landmarks with a different acquisition plane.
+window.nd2DisplayedFrameKey = () => frameImageReady() ? activeFrameContext()?.key ?? null : null;
+
+window.nd2CompareLandmarkSource = () => {
+  const info = state.info;
+  if (!info?.source_identity || !info.generation || info.storage === "overview-degraded" ||
+      !frameImageReady()) return null;
+  const plane = state.plate ? activeFrameParams() : (info.selection || {});
+  if (!plane) return null;
+  return {
+    identity: info.source_identity, generation: info.generation, series: info.seriesIndex ?? 0,
+    plane: [plane.t ?? 0, plane.p ?? 0, plane.z_resolved ?? plane.z ?? 0],
+    size: [info.width, info.height], umPerPixelXY: info.pixelSizeUm
+      ? [info.pixelSizeUm[1], info.pixelSizeUm[0]] : null,
+  };
+};
+
 // Copy display state and enabled Astromap regions; never edit source annotations.
 function captureTranslucentView() {
   if (state.quitPreparing) throw new Error("The viewer is closing");
@@ -610,6 +628,7 @@ async function init() {
   initializeShadingCorrection();
   wireTools();
   wireAstromap();
+  wireViewBookmarks();
   syncFrameScopedControls();
   wireKeys();
   loadAnnotations();
@@ -945,7 +964,7 @@ function setScenePickerOpen(open) {
   }
 }
 
-async function selectScene(seriesIndex) {
+async function selectScene(seriesIndex, bookmark = null) {
   const info = state.info;
   if (!info || state.quitPreparing || state.sceneSwitching) return false;
   const currentIndex = Number.isInteger(info.seriesIndex)
@@ -996,13 +1015,19 @@ async function selectScene(seriesIndex) {
       renderScenePicker(info);
       return false;
     }
-    // Re-flush after opening the target scene in case any programmatic or
-    // in-flight mutation dirtied annotations/LUTs while the scene opened.
-    await flushDirtyState();
     const targetUrl = resolveSceneUrl(data);
     if (!targetUrl) {
       throw new Error("Invalid scene target URL");
     }
+    if (bookmark) {
+      const targetInfo = await fetch(targetUrl + "api/info", { cache: "no-store" });
+      if (!targetInfo.ok) throw new Error("Cannot read the bookmarked series.");
+      window.Nd2ViewBookmarks.checkTarget(bookmark, await targetInfo.json());
+    }
+    // Re-flush after opening and validating the target; an in-flight save
+    // may have dirtied annotations/LUTs since the first flush.
+    await flushDirtyState();
+    if (state.quitPreparing) { state.sceneSwitching = false; return false; }
     if (typeof clearTranslucentSync === "function") clearTranslucentSync();
     if (typeof window !== "undefined" && window.parent && window.parent !== window) {
       window.parent.postMessage({
@@ -1012,9 +1037,16 @@ async function selectScene(seriesIndex) {
         sid: data.sid,
         name: data.name || info.name,
         url: targetUrl,
+        ...(bookmark ? { bookmark } : {}),
       }, location.origin);
     } else if (typeof window !== "undefined" && window.location?.replace) {
-      window.location.replace(targetUrl);
+      let next = targetUrl;
+      if (bookmark) {
+        const key = crypto.randomUUID();
+        sessionStorage.setItem("nd2wsi.bookmark." + key, JSON.stringify(bookmark));
+        next += "#bookmark=" + key;
+      }
+      window.location.replace(next);
     }
     return true;
   } catch (error) {
@@ -1367,7 +1399,7 @@ function buildViewer() {
       stallTimeoutMs: 2000,
     })
     : null;
-  state.tileRefreshGate?.init?.(typeof tileQuery === "function" ? tileQuery() : "");
+  state.tileRefreshGate?.init?.(typeof tileQuery === "function" ? tileQuery() : "", { painted: !state.plate });
 
   const viewer = OpenSeadragon({
     id: "stage",
@@ -1566,7 +1598,7 @@ function reopenPreservingView(preservePose = false) {
       state.navRefreshPending = true;
       state.tileRefreshGate.request(currentQuery, { force: true });
     } else {
-      state.tileRefreshGate?.resetState?.(currentQuery);
+      state.tileRefreshGate?.resetState?.(currentQuery, { painted: !state.plate });
     }
     postViewportState("restore");
     finish(true);
@@ -2640,9 +2672,12 @@ function syncFrameScopedControls() {
   for (const id of ["roi-toggle", "roi-full"]) {
     scopedButton(id, !hasFrame, chooseSite);
   }
-  for (const id of ["roi-dl-tiff", "roi-dl-png", "roi-dl-jpg", "roi-clear"]) {
+  for (const id of ["roi-dl-png", "roi-dl-jpg", "roi-clear"]) {
     scopedButton(id, !hasRoi, hasFrame ? "Mark a region first" : chooseSite);
   }
+  const tiffUnavailable = state.info?.tiffExport === false;
+  scopedButton("roi-dl-tiff", !hasRoi || tiffUnavailable,
+    tiffUnavailable ? state.info.tiffExportReason : hasFrame ? "Mark a region first" : chooseSite);
   syncScaleBarExportControls();
   scopedButton("roi-move", !hasRoi, hasFrame ? "Mark a region first" : chooseSite);
   const nd2Unavailable = Boolean(state.info && state.info.nd2Export === false);
@@ -2656,7 +2691,7 @@ function syncFrameScopedControls() {
       : hasFrame ? "Mark a region first" : chooseSite
   );
   $("roi-dl-nd2")?.classList?.toggle?.("primary", !nd2Unavailable);
-  $("roi-dl-tiff")?.classList?.toggle?.("primary", nd2Unavailable);
+  $("roi-dl-tiff")?.classList?.toggle?.("primary", nd2Unavailable && !tiffUnavailable);
 
   const annotationReady = annotationOwnerReady();
   const annotationReason = hasFrame
@@ -2974,7 +3009,7 @@ function wireTools() {
       ("ND2 export needs the limnd2 package on the server — " +
        "pip install --index-url https://pypi.laboratory-imaging.com/simple limnd2");
     b.classList?.remove?.("primary");
-    $("roi-dl-tiff")?.classList?.add?.("primary");
+    if (state.info.tiffExport !== false) $("roi-dl-tiff")?.classList?.add?.("primary");
   }
 
   wireRoiDims();
@@ -3015,6 +3050,7 @@ function navigateAstromapKey(ev) {
   const shortcuts = window.Nd2ShortcutRouter;
   if (!step || ev.defaultPrevented || ev.metaKey || ev.ctrlKey || ev.altKey || ev.shiftKey ||
       !shortcuts || shortcuts.isTypingEvent(ev)) return false;
+  if (ev.target.closest?.("#tb-plate-view, #plate-view-menu, #scene-picker, #scene-picker-menu")) return false;
   if (state.quitPreparing || state.landmark.active || state.viewportRelay.alignmentDrag ||
       !state.windows?.astromap || state.windows.astromap.isHidden() ||
       !state.astromap?.activeId || !activeFrameContext() ||
@@ -3236,17 +3272,18 @@ function refreshAstromapPanel() {
   $("astromap-add-current").disabled = !ready || !frameOwnsRoi();
   const exportDisabled = !ready || !window.Nd2Astromap.selectedRois(state.annotations).length;
   $("astromap-export").disabled = $("astromap-export-pdf").disabled = exportDisabled;
+  $("astromap-measure").disabled = exportDisabled;
   $("astromap-export").textContent = state.astromap.exporting ? "Preparing export…" : "Export JPG + TXT";
   $("astromap-export-pdf").textContent = state.astromap.exporting ? "Preparing export…" : "Export ZIP with PDF";
   refreshAstromapImport(ready);
   postAstromapState();
 }
 
-async function exportAstromap(includePdf = false) {
+async function exportAstromap(includePdf = false, measurements = false) {
   if (!astromapReady()) return false;
   closeEditor(true);
   const captured = activeFrameContext();
-  const rois = window.Nd2Astromap.selectedRois(state.annotations);
+  const rois = window.Nd2Astromap.selectedRois(state.annotations, measurements);
   if (!rois.length) { showToast("Select at least one Astromap region"); return false; }
   const payload = { generation: state.info.generation || "", rois,
     channels: [...state.channels], window: lutParam() || null, frame: captured.frame };
@@ -3254,8 +3291,10 @@ async function exportAstromap(includePdf = false) {
   if (customCol) payload.col = customCol;
   const withPdf = includePdf === true;
   if (withPdf) payload.include_pdf = true;
+  if (measurements) payload.measurements = true;
   state.astromap.exporting = true;
   $("astromap-status").textContent = withPdf ? "Preparing JPG, coordinates and PDF…" : "Preparing JPG and coordinates…";
+  if (measurements) $("astromap-status").textContent = "Measuring native pixels…";
   refreshAstromapPanel();
   try {
     const response = await fetch("api/astromap", { method: "POST",
@@ -3273,7 +3312,8 @@ async function exportAstromap(includePdf = false) {
     a.href = url.href; a.download = result.filename || "";
     document.body.append(a); a.click(); a.remove();
     $("astromap-status").textContent = `${result.count} regions · ${fmtInt(result.width)} × ${fmtInt(result.height)} px · JPG + TXT${withPdf ? " + PDF" : ""} in ZIP`;
-    showToast("Astromap export ready — choose where to save the ZIP");
+    if (measurements) $("astromap-status").textContent = `${result.count} ${result.count === 1 ? "region" : "regions"} measured · CSV ready`;
+    showToast(measurements ? "ROI measurements ready" : "Astromap export ready — choose where to save the ZIP");
     return true;
   } catch (error) {
     $("astromap-status").textContent = error.message || "Astromap export failed";
@@ -3506,6 +3546,7 @@ function wireAstromap() {
   );
   $("astromap-export").onclick = () => exportAstromap();
   $("astromap-export-pdf").onclick = () => exportAstromap(true);
+  $("astromap-measure").onclick = () => exportAstromap(false, true);
   const observer = new MutationObserver(() => {
     if (state.windows.astromap.isHidden() && state.tool === "astromap") setTool(null);
     postAstromapState();
@@ -4636,6 +4677,7 @@ function setLandmarkMode(message) {
   if (active && (!spatialPaneReady() || !state.viewportRelay.commandGate.current(message) || !message.editId ||
       !Number.isSafeInteger(message.editRevision))) return;
   if (active && message.editId === lm.editId && message.editRevision < lm.editRevision) return;
+  lm.frameKey = active ? message.frameKey : null;
   lm.editId = active ? message.editId : null;
   lm.editRevision = active ? message.editRevision : -1;
   if (Array.isArray(message.points)) {
@@ -4670,6 +4712,10 @@ function setLandmarkMode(message) {
 function placeLandmark(screenPoint) {
   const lm = state.landmark;
   if (!lm.active || !spatialPaneReady()) return;
+  if (state.plate && (!lm.frameKey || window.nd2DisplayedFrameKey() !== lm.frameKey)) {
+    showToast("Return to the original frame and wait for its pixels before placing a landmark.");
+    return;
+  }
   const img = imgPoint(screenPoint);
   const frame = activeFrameContext()?.frame;
   const acquired = { t: frame?.t ?? null, z: frame?.z ?? null };
@@ -4783,20 +4829,36 @@ async function openAnnotationFile(file) {
     if (!annotationOwnerReady() || annLocked() || state.quitPreparing) {
       throw new Error("annotations are unavailable or locked for this image");
     }
-    if (file.size > window.Nd2AnnotationGeoJSON.MAX_BYTES) throw new Error("annotation files must be smaller than 8 MB");
+    const oversized = file.size > window.Nd2AnnotationGeoJSON.MAX_BYTES;
+    if (oversized) {
+      // Old recovery files indent every coordinate. Identify the writer's header
+      // before reading a large file, then verify the envelope after parsing.
+      if (file.size > 64 * 1024 * 1024 || /\.geojson$/i.test(file.name) || !file.slice ||
+          !/^\s*\{\s*"format"\s*:\s*"nd2wsi-annotation-conflict\/1"\s*,/.test(await file.slice(0, 256).text())) {
+        throw new Error("annotation files must be at most 8 MB, or a recovery draft up to 64 MiB");
+      }
+      if (request !== state.annImportSeq) return false;
+    }
     const text = await file.text();
     if (request !== state.annImportSeq) return false;
     if (context !== state.annContext || site !== state.annSite || !annotationOwnerReady() ||
         annLocked() || state.quitPreparing) throw new Error("the image or annotation state changed while the file was opening");
-    const parsed = annotationItemsForThisSlide(JSON.parse(text), /\.geojson$/i.test(file.name));
+    const data = JSON.parse(text);
+    const geojson = /\.geojson$/i.test(file.name);
+    const recovery = !geojson && data?.format === "nd2wsi-annotation-conflict/1" && Array.isArray(data.payload?.items);
+    if (oversized && !recovery) throw new Error("oversized annotation file is not a recovery draft");
+    const parsed = annotationItemsForThisSlide(data, geojson);
     const { verified, append = false } = parsed;
-    // Checked before anything changes: a file the pane cannot draw is refused.
-    const items = window.Nd2AnnotationStore.normalizeItems(parsed.items,
-      () => "a" + Date.now().toString(36) + annCounter++);
+    if (parsed.differentAcquisition && !window.confirm(
+      "The acquisition for these annotations could not be matched to this image. Attach them to the current image?"
+    )) return false;
+    const kept = state.annForeignItems || [];
+    const makeId = () => "a" + Date.now().toString(36) + annCounter++;
+    const items = recovery ? recoveryDrawableItems(parsed.items, kept, makeId)
+      : window.Nd2AnnotationStore.normalizeItems(parsed.items, makeId, kept.map(item => item?.id));
     if (!append && revision !== state.annRevision) throw new Error("annotations changed while the file was opening");
     // The sidecar's items kept aside stay, for an append and a replace alike:
     // the user cannot see or edit them, and every save sends them.
-    const kept = state.annForeignItems || [];
     const usedIds = new Set(state.annotations.concat(kept).map(item => item && item.id));
     const imported = append ? items.map(item => {
       let id;
@@ -4808,8 +4870,15 @@ async function openAnnotationFile(file) {
     const incomingSlacs = normalizedLaserState(parsed.slacs, imported);
     // The isolation high-water mark only rises: an Open (append or replace) never lowers or clears it.
     const nextLaserState = mergeLaserStates(state.annLaserState, incomingSlacs, combined);
-    if (new Blob([JSON.stringify({ items: combined.concat(kept) })]).size > window.Nd2AnnotationGeoJSON.MAX_BYTES) {
-      throw new Error("the combined annotations exceed the 8 MB import limit");
+    const saveBody = {
+      items: combined.concat(kept),
+      ...(nextLaserState ? { slacs: nextLaserState } : {}),
+    };
+    if (recovery && typeof state.annServerRevision === "string") saveBody.expected_revision = state.annServerRevision;
+    const byteLimit = recovery ? 10_000_000 : window.Nd2AnnotationGeoJSON.MAX_BYTES;
+    if (new Blob([JSON.stringify(saveBody)]).size > byteLimit) {
+      throw new Error(recovery ? "the recovery draft exceeds the 10 MB save limit" :
+        "the combined annotations exceed the 8 MB import limit");
     }
     if (!append) closeEditor(false);
     if (typeof pushUndoSnapshot === "function") pushUndoSnapshot(undefined, "import annotations");
@@ -4827,10 +4896,28 @@ async function openAnnotationFile(file) {
   } finally { if (request === state.annImportSeq) $("ann-file").value = ""; }
 }
 
-function downloadJsonFile(data, filename, mime) {
+function recoveryDrawableItems(items, kept, makeId) {
+  const store = window.Nd2AnnotationStore;
+  const draft = store.splitItems(items, makeId);
+  if (!draft.foreign.length) {
+    return kept.length ? store.normalizeItems(draft.items, makeId, kept.map(item => item?.id)) : draft.items;
+  }
+  // Sidecar writers may reorder object members or unsupported marks. Compare
+  // their full JSON values, including duplicate entries.
+  const values = list => list.map(item => JSON.stringify(item, (_, value) => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return value;
+    return Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]]));
+  })).sort();
+  const saved = values(draft.foreign), current = values(kept);
+  if (saved.length !== current.length || saved.some((item, i) => item !== current[i])) {
+    throw new Error("Unsupported marks differ between the draft and this sidecar. Both files are preserved; reconcile their marks manually.");
+  }
+  return draft.items;
+}
+
+function downloadJsonFile(data, filename, mime, blob = new Blob([JSON.stringify(data)], { type: mime })) {
   const context = state.info?.window;
   if (context?.role === "agent") filename = `agent-${context.id.slice(0, 12)}_${filename}`;
-  const blob = new Blob([JSON.stringify(data, null, 2)], { type: mime });
   const a = document.createElement("a");
   const url = URL.createObjectURL(blob);
   a.href = url;
@@ -4839,6 +4926,120 @@ function downloadJsonFile(data, filename, mime) {
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+let bookmarkRequest = 0;
+let restoredBookmarkLuts = null;
+
+function bookmarkLutPlan(payload) {
+  const info = state.info;
+  const plan = window.Nd2LutTransfer.planPaste(JSON.stringify(payload), info.channels, info.dtype);
+  if (plan.skipped || !plan.updates.length || plan.updates.length !== info.channels.length) {
+    throw new Error("Saved LUTs require a compatible value range and a unique name for each channel.");
+  }
+  return plan.updates;
+}
+
+function bookmarkStatus(message) {
+  $("bookmark-status").textContent = message;
+  showToast(message);
+}
+
+async function restoreViewBookmark(bookmark, request) {
+  const api = window.Nd2ViewBookmarks;
+  try {
+    api.checkSource(bookmark, state.info);
+    if (state.quitPreparing || state.sceneSwitching || state.viewportRelay.compare?.enabled) {
+      throw new Error("Restore bookmarks in an independent slide pane.");
+    }
+    if (api.sceneIndex(state.info) !== bookmark.seriesIndex) {
+      if (!await selectScene(bookmark.seriesIndex, bookmark)) throw new Error("The bookmarked series could not be opened.");
+      return;
+    }
+    api.checkTarget(bookmark, state.info);
+    if (state.plate) {
+      pausePlatePlayback();
+      setPlateFocus(bookmark.plane.p);
+      if (state.plate.focus !== bookmark.plane.p) throw new Error("Could not select the bookmarked site.");
+      setPlateT(bookmark.plane.t);
+      setPlateZ(bookmark.plane.z);
+    }
+    const owner = activeFrameContext()?.key;
+    const deadline = Date.now() + 10000;
+    while (!frameImageReady() && Date.now() < deadline && request === bookmarkRequest) {
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    if (request !== bookmarkRequest) return;
+    if (!frameImageReady() || activeFrameContext()?.key !== owner || state.sceneSwitching ||
+        state.quitPreparing || state.viewportRelay.compare?.enabled) {
+      throw new Error("The displayed image changed or is still loading. Restore the bookmark again.");
+    }
+    api.checkTarget(bookmark, state.info);
+    const vp = state.viewer.viewport;
+    const zoom = vp.imageToViewportZoom(bookmark.zoom);
+    if (!Number.isFinite(zoom) || zoom <= 0) throw new Error("The bookmarked magnification is unavailable.");
+    state.viewportRelay.displayRotation = normalizedRotation(bookmark.rotation);
+    state.viewportRelay.displayFlipped = bookmark.flipped;
+    applyDesiredDisplayTransform();
+    vp.zoomTo(zoom, null, true);
+    vp.panTo(vp.imageToViewportCoordinates(new OpenSeadragon.Point(...bookmark.center)), true);
+    $("bookmark-name").value = bookmark.name;
+    restoredBookmarkLuts = bookmark.luts ? { bookmark, owner } : null;
+    $("bookmark-apply-luts").hidden = !restoredBookmarkLuts;
+    bookmarkStatus("Restored view: " + bookmark.name + (restoredBookmarkLuts ? " · saved LUTs available in Annotations" : ""));
+  } catch (error) {
+    if (request === bookmarkRequest) bookmarkStatus(error.message);
+  }
+}
+
+function wireViewBookmarks() {
+  const name = $("bookmark-name"), file = $("bookmark-file");
+  $("bookmark-save").onclick = () => {
+    try {
+      if (!name.value.trim()) { name.focus(); throw new Error("Enter a bookmark name."); }
+      if (!frameImageReady() || state.quitPreparing || state.sceneSwitching) throw new Error("Wait for the current frame to finish drawing.");
+      const bookmark = window.Nd2ViewBookmarks.capture(name.value, state.info, activeFrameParams(), state.viewer.viewport);
+      if ($("bookmark-include-luts").checked) {
+        bookmark.luts = JSON.parse(window.Nd2LutTransfer.encode(state.info.channels, state.luts, state.info.dtype));
+        bookmarkLutPlan(bookmark.luts);
+      }
+      downloadJsonFile(bookmark, safeFilenamePart(bookmark.name, "view") + ".view.json", "application/json");
+      bookmarkStatus("Exported view: " + bookmark.name);
+    } catch (error) { bookmarkStatus(error.message); }
+  };
+  $("bookmark-apply-luts").onclick = () => {
+    try {
+      if (!restoredBookmarkLuts || state.quitPreparing || state.sceneSwitching || state.viewportRelay.compare?.enabled ||
+          activeFrameContext()?.key !== restoredBookmarkLuts.owner) throw new Error("Restore the bookmarked view first.");
+      window.Nd2ViewBookmarks.checkTarget(restoredBookmarkLuts.bookmark, state.info);
+      const updates = bookmarkLutPlan(restoredBookmarkLuts.bookmark.luts);
+      for (const { index, lut } of updates) state.lutWidgets[index].setLut(lut);
+      applyLuts.flush();
+      bookmarkStatus("Applied saved LUTs: " + restoredBookmarkLuts.bookmark.name);
+    } catch (error) { bookmarkStatus(error.message); }
+  };
+  $("bookmark-open").onclick = () => file.click();
+  file.onchange = async () => {
+    const selected = file.files[0], request = ++bookmarkRequest;
+    file.value = "";
+    if (!selected) return;
+    try {
+      if (selected.size > 256 * 1024) throw new Error("Choose a view bookmark under 256 KiB.");
+      const bookmark = JSON.parse(await selected.text());
+      if (request === bookmarkRequest) await restoreViewBookmark(bookmark, request);
+    } catch (error) { if (request === bookmarkRequest) bookmarkStatus(error.message); }
+  };
+  if (window.parent === window && location.hash.startsWith("#bookmark=")) {
+    const fragment = location.hash.slice(10);
+    history.replaceState(history.state, "", location.pathname + location.search);
+    try {
+      if (!/^[0-9a-f-]{36}$/i.test(fragment)) throw new Error("Invalid view bookmark.");
+      const key = "nd2wsi.bookmark." + fragment, raw = sessionStorage.getItem(key);
+      sessionStorage.removeItem(key);
+      if (!raw) throw new Error("Reopen the bookmark file to restore this view.");
+      restoreViewBookmark(JSON.parse(raw), ++bookmarkRequest);
+    } catch (error) { bookmarkStatus(error.message); }
+  }
 }
 
 function annotationFeature(item) {
@@ -4894,7 +5095,7 @@ function annotationsToGeoJSON(items) {
 }
 
 function safeFilenamePart(value, fallback) {
-  const safe = String(value || "")
+  const safe = String(value ?? "")
     .replace(/[\\/:*?"<>|\x00-\x1f]+/g, "_")
     .replace(/[. ]+$/g, "")
     .trim();
@@ -4934,7 +5135,23 @@ function exportAnnotationsGeoJSON() {
   doc.coordinate_space = owner.coordinate_space;
   doc.source = owner.source;
   doc.selection = owner.selection;
-  downloadJsonFile(doc, geojsonFilename(state.info), "application/geo+json");
+  const geo = window.Nd2AnnotationGeoJSON, mime = "application/geo+json";
+  const blob = new Blob([JSON.stringify(doc)], { type: mime });
+  try {
+    if (blob.size > geo.MAX_BYTES) throw new Error("The file exceeds 8 MB.");
+    const reopened = geo.parse(doc, state.info);
+    const idPrefix = "a" + Date.now().toString(36);
+    reopened.forEach((item, i) => { item.id = idPrefix + (reopened.length + i); });
+    if (new Blob([JSON.stringify({ items: reopened })]).size > geo.MAX_BYTES) {
+      throw new Error("Reopening these features would exceed the 8 MB annotation limit.");
+    }
+  } catch (error) {
+    const alternative = new Blob([JSON.stringify(owner)]).size <= geo.MAX_BYTES
+      ? "Use Export .json or split the marks into smaller sets." : "Split the marks into smaller sets before exporting.";
+    showToast("Could not export GeoJSON: " + error.message + " " + alternative);
+    return;
+  }
+  downloadJsonFile(doc, geojsonFilename(state.info), mime, blob);
   showToast("exported " + doc.features.length + " annotation" + (doc.features.length === 1 ? "" : "s") + " as GeoJSON" +
     keptItemsExportNote());
 }
@@ -4978,6 +5195,8 @@ function annotationDocument() {
       name: state.info.name,
       width: state.info.width,
       height: state.info.height,
+      ...(state.info.source_identity ? { identity: state.info.source_identity } : {}),
+      ...(state.info.seriesCount > 1 ? { seriesIndex: state.info.seriesIndex } : {}),
     },
     calibration: ps
       ? {
@@ -4999,7 +5218,11 @@ function currentSelection() {
   if (state.plate) {
     const frame = activeFrameParams();
     if (state.info?.plate?.annotationScope === "plane") {
-      return annotationStore.ownsFrame(frame) ? { t: frame.t, p: frame.p, z: frame.z } : null;
+      if (!annotationStore.ownsFrame(frame)) return null;
+      const series = state.info.selection?.p;
+      const p = frame.p === 0 && state.info.plate.P === 1 && Number.isInteger(series)
+        ? series : frame.p;
+      return { t: frame.t, p, z: frame.z };
     }
     return frame && frame.p === state.annSite ? { p: frame.p } : null;
   }
@@ -5055,26 +5278,24 @@ function mergeLaserStates(previous, incoming, items) {
 }
 
 function annotationItemsForThisSlide(data, geojsonFile = false) {
-  const planeScoped = !!state.plate && state.info?.plate?.annotationScope === "plane";
+  if (!geojsonFile && data?.format === "nd2wsi-annotation-conflict/1") {
+    const draft = data;
+    data = draft.payload;
+    const owner = data?.source?.identity;
+    // Drafts from versions that recorded only identity and mtime can contain
+    // the replacement's dimensions. Recover from the original acquisition.
+    const previous = typeof draft.expected_revision === "string" ? draft.expected_revision.split("@").pop() : "";
+    const current = typeof draft.current_revision === "string" ? draft.current_revision.split("@").pop().split(":")[0] : "";
+    if (owner && owner === state.info.source_identity && current && current !== owner &&
+        /^[a-f0-9]{64}:-?\d+$/.test(previous) && previous.startsWith(owner + ":")) {
+      data = { ...data, source: { ...data.source, width: state.info.width, height: state.info.height } };
+    }
+  }
   if (geojsonFile || window.Nd2AnnotationGeoJSON.isGeoJSON(data)) {
     const items = window.Nd2AnnotationGeoJSON.parse(data, state.info);
-    if (data.selection) {
-      const current = currentSelection();
-      if (!current) throw new Error("choose a plate site first");
-      if (planeScoped) {
-        if (!selectionMatchesCurrent(current, data.selection)) {
-          throw new Error("annotations belong to a different T/P/Z plane");
-        }
-      } else {
-        const expected = normalizedSelection(current), actual = normalizedSelection(data.selection);
-        if (expected.t !== actual.t || expected.p !== actual.p || expected.z !== actual.z) {
-          throw new Error("annotations belong to a different T/P/Z plane");
-        }
-      }
-    }
-    const { verified } = annotationItemsForThisSlide({ items: [], source: data.source,
+    const owner = annotationItemsForThisSlide({ items: [], source: data.source,
       coordinate_space: data.coordinate_space, selection: data.selection });
-    return { items, verified, append: true, slacs: normalizedLaserState(data?.slacs, items) };
+    return { ...owner, items, append: true, slacs: normalizedLaserState(data?.slacs, items) };
   }
   if (Array.isArray(data)) return { items: data, verified: false, slacs: normalizedLaserState(null, data) };
   if (!data || !Array.isArray(data.items)) throw new Error("no items array");
@@ -5084,39 +5305,57 @@ function annotationItemsForThisSlide(data, geojsonFile = false) {
     if (source !== state.info.name) {
       throw new Error("this file belongs to " + source);
     }
-    return { items: data.items, verified: true, slacs: normalizedLaserState(data.slacs, data.items) };
-  }
-  if (!source || typeof source !== "object") {
-    return { items: data.items, verified: false, slacs: normalizedLaserState(data.slacs, data.items) };
-  }
-  if (source.name && source.name !== state.info.name) {
-    throw new Error("this file belongs to " + source.name);
-  }
-  if (
-    Number(source.width) !== Number(state.info.width) ||
-    Number(source.height) !== Number(state.info.height)
-  ) {
-    throw new Error("source dimensions do not match this slide");
+  } else if (source && typeof source === "object") {
+    if (source.name && source.name !== state.info.name) {
+      throw new Error("this file belongs to " + source.name);
+    }
+    if (Number(source.width) !== Number(state.info.width) || Number(source.height) !== Number(state.info.height)) {
+      throw new Error("source dimensions do not match this slide");
+    }
+    const series = state.info.seriesIndex ?? state.info.selection?.p ?? 0;
+    if (source.seriesIndex !== undefined && source.seriesIndex !== series) {
+      throw new Error("annotations belong to a different series");
+    }
   }
   if (data.coordinate_space && data.coordinate_space !== "level-0-pixels") {
     throw new Error("unsupported annotation coordinate space");
   }
-  if (data.selection) {
+  let selection = data.selection;
+  if (selection) {
     const current = currentSelection();
     if (!current) throw new Error("choose a plate site first");
-    if (planeScoped) {
-      if (!selectionMatchesCurrent(current, data.selection)) {
+    // Older stack exports wrote local site zero for every series. Dimensions
+    // can still identify a unique scene, but equal-sized stacks are ambiguous.
+    if (source?.name && source.seriesIndex === undefined && selection.p === 0 &&
+        Number.isInteger(selection.t) && Number.isInteger(selection.z) && state.info.seriesCount > 1) {
+      const candidates = (state.info.seriesList || []).filter(scene =>
+        scene.width === source.width && scene.height === source.height &&
+        (scene.index === 0 || scene.zCount > 1 || scene.tCount > 1) &&
+        selection.z < scene.zCount && selection.t < scene.tCount);
+      if (candidates.length > 1) {
+        throw new Error("this older annotation file could belong to several series; re-export it from its original series");
+      }
+      if (candidates.length === 1) selection = { ...selection, p: candidates[0].index };
+    }
+    if (state.plate && state.info?.plate?.annotationScope === "plane") {
+      if (!selectionMatchesCurrent(current, selection)) {
         throw new Error("annotations belong to a different T/P/Z plane");
       }
     } else {
       const expected = normalizedSelection(current);
-      const actual = normalizedSelection(data.selection);
+      const actual = normalizedSelection(selection);
       if (expected.t !== actual.t || expected.p !== actual.p || expected.z !== actual.z) {
         throw new Error("annotations belong to a different T/P/Z plane");
       }
     }
   }
-  return { items: data.items, verified: true, slacs: normalizedLaserState(data.slacs, data.items) };
+  const differentAcquisition = typeof source?.identity === "string" && source.identity !== state.info.source_identity;
+  return {
+    items: data.items,
+    differentAcquisition,
+    verified: !differentAcquisition && !!source && (typeof source === "string" || typeof source === "object"),
+    slacs: normalizedLaserState(data.slacs, data.items),
+  };
 }
 
 function rebuildAnnList() {
@@ -5766,6 +6005,10 @@ function spatialImageReady() {
     !state.viewportRelay.reopening && !state.viewportRelay.contextChanging);
 }
 
+function frameImageReady() {
+  return spatialImageReady() && (!state.plate || Boolean(state.tileRefreshGate?.isPainted(tileQuery())));
+}
+
 function spatialPaneReady() {
   refreshSpatialContext();
   const gate = state.viewportRelay.commandGate;
@@ -6174,6 +6417,8 @@ function wireCompareRelay() {
     ) return;
     if (event.data.nd2wsi === "slacs-laser-box") {
       receiveSlacsLaserBox(event.data.box);
+    } else if (event.data.nd2wsi === "restore-bookmark" && event.data.sid === currentSlideSid()) {
+      restoreViewBookmark(event.data.bookmark, ++bookmarkRequest);
     } else if (event.data.nd2wsi === "astromap-toggle") {
       refreshSpatialContext();
       if (event.data.sid === currentSlideSid() &&
@@ -6249,7 +6494,7 @@ function wireCompareRelay() {
   window.addEventListener("keydown", (ev) => {
     if (!state.landmark.active || window.parent === window || !spatialPaneReady()) return;
     if (/^(INPUT|SELECT|TEXTAREA)$/.test(ev.target.tagName)) return;
-    if (ev.target.closest?.("#tb-plate-view, #plate-view-menu")) return;
+    if (ev.target.closest?.("#tb-plate-view, #plate-view-menu, #scene-picker, #scene-picker-menu")) return;
     if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
     let kind = null;
     if (ev.key === "Backspace" || ev.key === "Delete") { undoLandmark(); ev.preventDefault(); ev.stopPropagation(); return; }
@@ -6267,7 +6512,7 @@ function wireCompareRelay() {
     const compare = state.viewportRelay.compare;
     if (window.parent === window || !compare?.enabled || !compare.frameLinked) return;
     if (/^(INPUT|SELECT|TEXTAREA)$/.test(ev.target.tagName)) return;
-    if (ev.target.closest?.("#tb-plate-view, #plate-view-menu")) return;
+    if (ev.target.closest?.("#tb-plate-view, #plate-view-menu, #scene-picker, #scene-picker-menu")) return;
     if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
     const step = ev.shiftKey ? 10 : 1;
     const delta = {
@@ -6943,7 +7188,7 @@ function wirePlateKeys() {
     const shortcuts = window.Nd2ShortcutRouter;
     if (shortcuts && shortcuts.isTypingEvent(ev)) return;
     if (!shortcuts && /^(INPUT|SELECT|TEXTAREA)$/.test(ev.target.tagName)) return;
-    if (ev.target.closest?.("#tb-plate-view, #plate-view-menu")) return;
+    if (ev.target.closest?.("#tb-plate-view, #plate-view-menu, #scene-picker, #scene-picker-menu")) return;
     if (ev.target.closest?.("#plate-grid .site, #t-track, #z-knob")) return;
     if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
     if (state.landmark.active) return;
@@ -6956,11 +7201,8 @@ function wirePlateKeys() {
     else if (ev.key === "ArrowLeft" && info.T > 1) setPlateT(pl.t - 1);
     else if (ev.key === "ArrowRight" && info.T > 1) setPlateT(pl.t + 1);
     else if (ev.key === " " && info.T > 1) {
-      // a focused transport button would fire its own click on the keyup
-      // and undo the toggle, so the key takes the focus away first
-      if (ev.target && ev.target !== document.body && typeof ev.target.blur === "function") {
-        ev.target.blur();
-      }
+      // Native buttons activate on Space release, including the transport controls.
+      if (ev.target.closest?.("button, summary, a[href], [role='button']")) return;
       if (!ev.repeat) setPlatePlaying(!pl.playing);
     }
     else if ((shortcuts ? shortcuts.letterCode(ev) === "KeyF" : ev.code === "KeyF") &&
@@ -7141,11 +7383,17 @@ function wireKeys() {
     }
     if (shortcuts && shortcuts.isTypingEvent(ev)) return;
     if (!shortcuts && /^(INPUT|SELECT|TEXTAREA)$/.test(ev.target.tagName)) return;
-    if (ev.target.closest?.("#tb-plate-view, #plate-view-menu")) return;
+    if (ev.target.closest?.("#tb-plate-view, #plate-view-menu, #scene-picker, #scene-picker-menu")) return;
     if (shortcuts?.isShortcutHelpEvent?.(ev)) {
       ev.preventDefault();
       ev.stopPropagation();
       if (typeof toggleShortcutModal === "function") toggleShortcutModal();
+      return;
+    }
+    if (ev.shiftKey && !ev.altKey && !ev.metaKey && !ev.ctrlKey && shortcuts?.letterCode(ev) === "KeyB") {
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (!ev.repeat) $("bookmark-open").click();
       return;
     }
     if (shortcuts?.isHistoryShortcut?.(ev)) {

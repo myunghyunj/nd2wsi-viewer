@@ -277,48 +277,23 @@ def test_failed_claim_write_does_not_leave_a_live_orphan(
     successor.release()
 
 
-def test_release_closes_without_writing_when_arbiter_is_unavailable(
-    slide, monkeypatch
-):
+def test_release_writes_tombstone_before_unlocking_the_arbiter(slide, monkeypatch):
     container = cache_container(slide)
     held = CacheLock(container)
     held.acquire()
-    owned_fd = held._fd
-    original = held.path.read_bytes()
-    writes = []
+    real_write = held._write_fd
 
-    def timeout(*args, **kwargs):
-        raise TimeoutError("injected wedged arbiter")
+    def check_arbitration(fd, payload):
+        assert json.loads(payload)["released"]
+        with pytest.raises(TimeoutError):
+            CacheLock(container)._arbiter.acquire(timeout=0)
+        real_write(fd, payload)
 
-    real_write = CacheLock._write_fd
-
-    def record_write(fd, payload):
-        writes.append((fd, payload))
-        return real_write(fd, payload)
-
-    monkeypatch.setattr(CacheLock, "_write_fd", staticmethod(record_write))
-    monkeypatch.setattr(held._arbiter, "acquire", timeout)
+    monkeypatch.setattr(held, "_write_fd", check_arbitration)
     held.release()
-
-    assert writes == []
-    assert held.path.read_bytes() == original
-    assert held._fd is None and held._gen is None
-    with pytest.raises(OSError):
-        os.fstat(owned_fd)
-    info = json.loads(held.path.read_text())
-    assert info.get("released") is not True
-    assert info["pid"] == os.getpid()
-
-    # Safety wins over liveness in this exceptional path: no unsynchronized
-    # writer may corrupt a successor, so the compatibility lease remains live
-    # until this process exits (simulated here with a dead owner).
-    successor = CacheLock(container)
-    with pytest.raises(TimeoutError):
-        successor.acquire(timeout=0.05, poll=0.01)
-    info["pid"] = 99999999
-    held.path.write_text(json.dumps(info))
-    successor.acquire(timeout=0.1, poll=0.01)
-    successor.release()
+    assert json.loads(held.path.read_text())["released"]
+    with CacheLock(container):
+        pass
 
 
 def test_release_write_failure_is_invalidated_under_the_arbiter(
@@ -416,15 +391,19 @@ def test_lock_release_never_removes_a_reclaimed_lock(slide):
     container = cache_container(slide)
     a = CacheLock(container)
     a.acquire()
-    # someone reclaims a's lock (judged stale) and takes their own
+    # Legacy clients can unlink the JSON, but a current contender also
+    # observes the kernel arbiter and cannot claim the unlinked path.
     b = CacheLock(container)
     a.path.unlink()
-    b.acquire(timeout=2)
-    a.release()  # must not unlink b's live lock
-    assert b.path.exists()
-    with pytest.raises(TimeoutError):
-        CacheLock(container).acquire(timeout=0.3, poll=0.1)
-    b.release()
+    try:
+        with pytest.raises(TimeoutError):
+            b.acquire(timeout=0)
+        b.path.write_text(json.dumps({"pid": 99999999, "gen": "replacement"}))
+    finally:
+        a.release()
+    assert json.loads(b.path.read_text())["gen"] == "replacement"
+    with b:
+        assert b._read()["pid"] == os.getpid()
 
 
 def test_stale_reclaim_is_serialized_before_a_successor_can_be_claimed(
@@ -730,7 +709,7 @@ def test_lock_from_another_machine_is_reclaimed_even_with_a_live_pid(slide):
         CacheLock(container).acquire(timeout=0.4, poll=0.1)
 
 
-def test_sweep_removes_builds_left_by_another_machine(tmp_path):
+def test_sweep_retains_fresh_legacy_builds_left_by_another_machine(tmp_path):
     import time
 
     from nd2wsi.cache import sweep_stale_builds
@@ -742,8 +721,8 @@ def test_sweep_removes_builds_left_by_another_machine(tmp_path):
     CacheLock(caches / family).path.write_text(json.dumps({
         "pid": os.getpid(), "time": time.time(), "machine": "elsewhere",
     }))
-    assert sweep_stale_builds(caches) == 1
-    assert not staging.exists()
+    assert sweep_stale_builds(caches) == 0
+    assert staging.is_dir()
 
 
 def test_lock_identity_holds_across_sleep_and_clock_steps_and_ends_at_reboot(tmp_path, monkeypatch):
@@ -1524,3 +1503,64 @@ def test_cache_lock_uses_filesystem_path_for_os_operations(tmp_path, monkeypatch
         assert lock.refresh()
     assert real_fs_path(lock.path) in seen
     assert real_fs_path(lock._arbiter.path) in seen
+
+
+def test_downsample_into_monkeypatch_intercepts_direct_sqlite_and_cleans_journal(
+    slide, monkeypatch
+):
+    from nd2wsi import migration as migration_mod
+    from nd2wsi.storage.single_file_writer import SingleFileArrayHandle
+
+    container = cache_container(slide)
+    seen_targets: list[object] = []
+
+    def must_not_pack(*args, **kwargs):
+        raise AssertionError("direct-to-SQLite build must not invoke pack_directory")
+
+    def boom(src_arr, dst_arr, *args, **kwargs):
+        seen_targets.append(dst_arr)
+        stagings = list(container.parent.glob(f"{container.name}.building-*"))
+        assert len(stagings) == 1
+        journal = stagings[0].with_name(stagings[0].name + "-journal")
+        journal.write_bytes(b"\xd9\xd5\x05\xf9\x20\xa1\x63\xd7" + b"\x00" * 32)
+        raise RuntimeError("injected direct downsample error")
+
+    monkeypatch.setattr(migration_mod, "pack_directory", must_not_pack)
+    monkeypatch.setattr(convert_mod, "_downsample_into", boom)
+
+    with pytest.raises(RuntimeError, match="injected direct downsample error"):
+        ensure_cache(slide, tile=256)
+
+    assert len(seen_targets) == 1
+    assert isinstance(seen_targets[0], SingleFileArrayHandle)
+    assert not container.exists()
+    assert not list(container.parent.glob("*.building-*"))
+    assert not list(container.parent.glob("*-journal"))
+
+
+def test_convert_monkeypatch_falls_back_to_directory_pack_path(slide, monkeypatch):
+    from nd2wsi import migration as migration_mod
+
+    real_convert = convert_mod.convert
+    real_pack = migration_mod.pack_directory
+    calls = {"convert": 0, "pack": 0}
+
+    def wrapped_convert(*args, **kwargs):
+        calls["convert"] += 1
+        return real_convert(*args, **kwargs)
+
+    def wrapped_pack(*args, **kwargs):
+        calls["pack"] += 1
+        return real_pack(*args, **kwargs)
+
+    monkeypatch.setattr(convert_mod, "convert", wrapped_convert)
+    monkeypatch.setattr(migration_mod, "pack_directory", wrapped_pack)
+
+    store = ensure_cache(slide, tile=256)
+    assert calls["convert"] == 1
+    assert calls["pack"] == 1
+    root, _ = open_store(store)
+    try:
+        assert tuple(root["0"].shape) == (3, 900, 1200)
+    finally:
+        root.close()

@@ -35,6 +35,8 @@ import json
 import math
 import os
 import re
+import selectors
+import socket
 import socketserver
 import sys
 import threading
@@ -55,6 +57,7 @@ from .annotation_sidecars import (
     confocal_annotations_sidecar,
     plate_annotations_sidecar,
 )
+from .annotation_workspace import AnnotationConflict, annotation_source, source_identity
 from .astromap_export import (
     AstromapConflict,
     AstromapDownloads,
@@ -69,7 +72,6 @@ from .cache_removal import (
     rescue_annotations,
 )
 from .direct_common import LeaseClosed, _Lifecycle
-from .platform_io import filesystem_path
 from .region_export import JOB_RE, ExportRequestError, parse_job_id, prepare_export
 from .server_registry import (
     SlideRegistry,
@@ -379,6 +381,26 @@ _CSP_HEADER = (
 )
 
 
+# Download responses (ROI exports, AstroMap bundles) write through a selector
+# poll so a user pausing in a native Save dialog (e.g. macOS NSSavePanel) never
+# trips the 15 s idle-connection socket timeout and leaves a truncated file.
+_DOWNLOAD_WRITE_CHUNK = 262_144
+_DOWNLOAD_POLL_S = 0.25
+
+
+class _DownloadWriter:
+    """File-like adapter routing streamed download writes through the handler."""
+
+    def __init__(self, handler: Any) -> None:
+        self._handler = handler
+
+    def write(self, chunk: bytes | bytearray | memoryview) -> int:
+        return self._handler._write_download_bytes(chunk)
+
+    def flush(self) -> None:
+        self._handler.wfile.flush()
+
+
 def make_handler(
     registry: SlideRegistry, token: str = ""
 ) -> type[BaseHTTPRequestHandler]:
@@ -473,6 +495,65 @@ def make_handler(
             finally:
                 self.connection.settimeout(previous_timeout)
 
+        def _write_download_bytes(self, data: bytes | bytearray | memoryview) -> int:
+            """Write download bytes without tripping the idle-connection timeout.
+
+            macOS WKDownload pauses reading after ~1 MiB while NSSavePanel waits
+            for a filename. Keeping the 15 s socket timeout armed during the body
+            write severs the TCP stream once the loopback buffer fills and leaves
+            a truncated 1 MiB file on disk. Poll writability instead so active
+            Save dialogs and slow disks survive indefinitely while client
+            disconnects and server shutdown still abort promptly.
+            """
+            view = memoryview(data).cast("B")
+            total = len(view)
+            if not total:
+                return 0
+            sock = getattr(self, "connection", None)
+            if not (
+                sock is not None
+                and getattr(self.wfile, "_sock", None) is sock
+                and hasattr(sock, "send")
+                and hasattr(sock, "fileno")
+                and hasattr(sock, "gettimeout")
+                and hasattr(sock, "settimeout")
+            ):
+                self.wfile.write(data)
+                return total
+            try:
+                fd = sock.fileno()
+            except OSError:
+                fd = -1
+            if fd < 0:
+                self.wfile.write(data)
+                return total
+            self.wfile.flush()
+            previous_timeout = sock.gettimeout()
+            offset = 0
+            try:
+                sock.settimeout(0.0)
+                with selectors.DefaultSelector() as sel:
+                    sel.register(sock, selectors.EVENT_WRITE)
+                    while offset < total:
+                        if getattr(self.server, "_shutting_down", False):
+                            raise ConnectionResetError("server shutting down")
+                        events = sel.select(timeout=_DOWNLOAD_POLL_S)
+                        if not events:
+                            continue
+                        try:
+                            sent = sock.send(view[offset : offset + _DOWNLOAD_WRITE_CHUNK])
+                        except BlockingIOError:
+                            continue
+                        if sent <= 0:
+                            raise BrokenPipeError("client disconnected")
+                        offset += sent
+            finally:
+                try:
+                    sock.settimeout(previous_timeout)
+                except OSError:
+                    pass
+            return total
+
         def _send(
             self,
             code: int,
@@ -496,6 +577,9 @@ def make_handler(
                 ):
                     # Shed idle keep-alive sockets before the pool saturates.
                     self.close_connection = True
+            is_download = any(
+                k.lower() == "content-disposition" for k in (extra or ())
+            )
             # As in _stream_file: once the status line may be out, a failed
             # write cannot become an error reply inside this one's declared
             # length. _error drops the connection instead.
@@ -510,10 +594,11 @@ def make_handler(
                 for k, v in (extra or {}).items():
                     self.send_header(k, v)
                 self.end_headers()
-                self.wfile.write(body)
+                if is_download:
+                    self._write_download_bytes(body)
+                else:
+                    self.wfile.write(body)
                 if rejecting_post:
-                    import socket
-
                     self.wfile.flush()
                     try:
                         self.connection.shutdown(socket.SHUT_WR)
@@ -555,7 +640,7 @@ def make_handler(
                 self.send_header("Content-Disposition", disposition)
                 self._policy_headers("no-store")
                 self.end_headers()
-                write_body(self.wfile)
+                write_body(_DownloadWriter(self))
             except BaseException:
                 self.close_connection = True
                 raise
@@ -1147,6 +1232,8 @@ def make_handler(
                 dtype_name = np.dtype(meta["dtype"]).name
             except Exception:
                 dtype_name = str(meta.get("dtype") or "")
+            tiff_export = dtype_name in render._OME_DTYPE_NAMES
+            tiff_export_reason = "" if tiff_export else f"OME-TIFF has no native pixel type for {dtype_name}."
             limnd2_ok = _limnd2_available()
             nd2_export = bool(
                 limnd2_ok
@@ -1156,6 +1243,8 @@ def make_handler(
             )
             if nd2_export:
                 nd2_export_reason = ""
+            elif not tiff_export:
+                nd2_export_reason = f"ND2 and OME-TIFF cannot store {dtype_name} natively."
             elif is_raster:
                 nd2_export_reason = (
                     "ND2 export is unavailable for JPEG and PNG images; use TIFF export instead."
@@ -1175,6 +1264,7 @@ def make_handler(
                 )
             series_count, series_index, series_list = _inspect_slide_series(st)
             return {
+                "source_identity": source_identity(annotation_source(st)),
                 "name": meta["source"],
                 **({"window": registry.window_session.as_dict()} if registry.window_session is not None else {}),
                 "width": lv0["width"],
@@ -1198,6 +1288,8 @@ def make_handler(
                 "maxRenderMpx": st.max_render_mpx,
                 "nd2Export": nd2_export,
                 "nd2ExportReason": nd2_export_reason,
+                "tiffExport": tiff_export,
+                "tiffExportReason": tiff_export_reason,
                 "raster": is_raster,
                 "direct": bool(meta.get("direct")),
                 "trashable": st.trash_path is not None and registry.window_session is None,
@@ -1380,36 +1472,25 @@ def make_handler(
                         f"{lv0['width']} x {lv0['height']}"
                     )
 
-            # A sidecar that is not an object with an items list is refused,
-            # never read as empty: the pane's next save would replace it.
-            if registry.annotation_workspace is not None:
-                try:
-                    document, rev = registry.annotation_workspace.read(p)
-                    items = _sidecar_items(document)
-                    _same_geometry(document)
-                    return self._json({"items": items, "path": str(p),
-                                       **({"slacs": document["slacs"]} if document and "slacs" in document else {}),
-                                       "revision": rev, "window": registry.window_session.as_dict()})
-                except (ValueError, UnicodeError, OSError, TimeoutError) as e:
-                    return self._error(500, f"could not read {p.name}: {e}")
-            document = {}
-            if p.exists() or p.is_symlink():
-                try:
-                    from .annotation_workspace import _read
-
-                    raw_bytes = _read(p)
-                    if raw_bytes is None:
-                        items = []
-                    else:
-                        document = json.loads(raw_bytes.decode("utf-8"))
-                        items = _sidecar_items(document, require_items=True)
-                        _same_geometry(document)
-                except (ValueError, UnicodeError, OSError) as e:
-                    return self._error(500, f"could not read {p.name}: {e}")
-            else:
-                items = []
-            self._json({"items": items, "path": str(p),
-                        **({"slacs": document["slacs"]} if "slacs" in document else {})})
+            try:
+                path, document, rev, previous = registry.annotation_workspace.read_for_source(
+                    p, annotation_source(st)
+                )
+                items = _sidecar_items(
+                    document,
+                    require_items=registry.window_session is None and not rev.startswith("missing"),
+                )
+                _same_geometry(document)
+            except (ValueError, UnicodeError, OSError, TimeoutError) as e:
+                return self._error(500, f"could not read {p.name}: {e}")
+            result = {"items": items, "path": str(path), "revision": rev}
+            if isinstance(document, dict) and "slacs" in document:
+                result["slacs"] = document["slacs"]
+            if registry.window_session is not None:
+                result["window"] = registry.window_session.as_dict()
+            if previous is not None:
+                result["recovery_path"] = str(previous)
+            self._json(result)
 
         def _annotations_post(self, st: ViewerState, q: dict | None = None):
             try:
@@ -1431,17 +1512,12 @@ def make_handler(
             except ValueError as e:
                 return self._error(400, str(e))
             meta = st.attrs["nd2wsi"]
-            lv0 = meta["levels"][0]
             cal = meta.get("calibration", {})
             ps = meta.get("pixel_size_um")
             payload = {
                 "format": "nd2wsi-annotations/2",
                 "coordinate_space": "level-0-pixels",
-                "source": {
-                    "name": meta["source"],
-                    "width": lv0["width"],
-                    "height": lv0["height"],
-                },
+                "source": annotation_source(st),
                 "calibration": {
                     "status": cal.get("status", "unknown"),
                     "source": cal.get("source", "unknown"),
@@ -1457,63 +1533,43 @@ def make_handler(
             }
             if site is not None:
                 if meta["plate"].get("annotationScope") == "plane":
-                    t, site, z = _frame_args(st, q or {}, require_p=True)
-                    payload["selection"] = {"t": t, "p": site, "z": z}
+                    from .annotation_sidecars import confocal_plane_selection
+
+                    frame = _frame_args(st, q or {}, require_p=True)
+                    payload["selection"] = confocal_plane_selection(meta, frame)
+                    base_selection = meta.get("selection")
+                    if (
+                        meta["plate"].get("P") == 1
+                        and isinstance(base_selection, dict)
+                        and type(base_selection.get("p")) is int
+                    ):
+                        payload["source"]["seriesIndex"] = payload["selection"]["p"]
                 else:
                     payload["selection"] = {"p": site}
                 sites = (meta.get("plate") or {}).get("sites") or []
                 payload["site"] = sites[site]["name"] if site < len(sites) else None
             try:
-                raw = json.dumps(payload, indent=1, allow_nan=False).encode("utf-8")
+                json.dumps(payload, allow_nan=False)
             except ValueError as e:
                 return self._error(400, str(e))
-            if registry.annotation_workspace is not None:
-                from .annotation_workspace import AnnotationConflict
-                try:
-                    rev = registry.annotation_workspace.write(p, payload, data.get("expected_revision"), source_path=st.source_path)
-                except AnnotationConflict as e:
-                    return self._json({"ok": False, "error": str(e), "conflict": True,
-                                       "current_revision": e.current_revision,
-                                       "draft_path": str(e.draft_path) if e.draft_path else None,
-                                       "draft_error": e.draft_error}, code=409)
-                except (ValueError, UnicodeError, OSError, TimeoutError) as e:
-                    return self._error(500, f"could not save {p.name}: {e}")
-                return self._json({"ok": True, "path": str(p), "count": len(data["items"]), "revision": rev})
-            from contextlib import ExitStack
-
-            from .annotation_workspace import (
-                _atomic_write,
-                annotation_lock,
-                annotation_lock_path,
-            )
-
-            # unique, fsynced temp + per-slide and window lock: two tabs or
-            # windows saving at once cannot interleave or clobber each other.
-            # The window lock is advisory: when it cannot be used here (another
-            # account's file, no flock on this filesystem, ...) the atomic
-            # write proceeds as in 2.6.2; only real contention is refused.
-            lock_path = annotation_lock_path(p)
-            failure: tuple[int, str] | None = None
-            with st.lock, ExitStack() as held:
-                if Path(filesystem_path(lock_path)).exists():
-                    try:
-                        held.enter_context(annotation_lock(p))
-                    except TimeoutError as e:
-                        if e.errno is None:  # SessionFileLock contention, not ETIMEDOUT
-                            failure = (409, "annotations are open in another window")
-                    except OSError:
-                        pass
-                if failure is None:
-                    try:
-                        _atomic_write(p, raw)
-                    except OSError as e:
-                        failure = (500, f"could not save {p.name}: {e}")
-            if failure is not None:
-                code, message = failure
-                if code == 409:
-                    return self._json({"error": message}, code=409)
-                return self._error(code, message)
-            self._json({"ok": True, "path": str(p), "count": len(data["items"])})
+            try:
+                path, _, _, _ = registry.annotation_workspace.read_for_source(p, payload["source"])
+                rev = registry.annotation_workspace.write(
+                    path, payload, data.get("expected_revision"), source_path=st.source_path,
+                    create_only=registry.window_session is None and "expected_revision" not in data,
+                )
+            except AnnotationConflict as e:
+                return self._json({"ok": False, "error": str(e), "conflict": True,
+                                   "current_revision": e.current_revision,
+                                   "draft_path": str(e.draft_path) if e.draft_path else None,
+                                   "draft_error": e.draft_error}, code=409)
+            except TimeoutError as e:
+                if e.errno is None:
+                    return self._json({"error": "annotations are open in another window"}, code=409)
+                return self._error(500, f"could not save {p.name}: {e}")
+            except (ValueError, UnicodeError, OSError) as e:
+                return self._error(500, f"could not save {p.name}: {e}")
+            self._json({"ok": True, "path": str(path), "count": len(data["items"]), "revision": rev})
 
         def _histogram(self, st: ViewerState, q: dict | None = None):
             if st.plate is not None:
@@ -1665,7 +1721,7 @@ def make_handler(
                     self._stream_file(
                         write_body,
                         size=item.path.stat().st_size,
-                        content_type="application/zip",
+                        content_type="text/csv; charset=utf-8" if item.path.suffix == ".csv" else "application/zip",
                         filename=item.filename,
                     )
             except AstromapError as exc:

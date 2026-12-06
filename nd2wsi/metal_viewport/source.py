@@ -123,6 +123,8 @@ class RawTileSource:
         meta = attrs["nd2wsi"]
         if self.state.plate is not None or meta.get("rgb"):
             raise ValueError("this beta supports non-RGB fluorescence, not plate or RGB sources")
+        if meta.get("white_is_zero"):
+            raise ValueError("WhiteIsZero TIFF requires the standard viewer")
         if meta.get("kind") == "overview-degraded":
             raise ValueError("the original ND2 must be available and match this overview cache")
         if np.dtype(meta["dtype"]).kind != "u" or np.dtype(meta["dtype"]).itemsize != 2:

@@ -572,6 +572,8 @@
               ? "Conflict: unsaved annotations recovered; no overwrite or merge." + (draftPath ? " Recovery draft: " + draftPath : " Export these annotations before closing.")
               : recovered
               ? "Recovered unsaved annotations · save will retry"
+              : d.recovery_path
+              ? "This acquisition has separate annotations. To reattach marks from the previous image, use Import with " + d.recovery_path
               : skipped
               ? skipped
               : loadedStatus(state.annotations.length, basename(d.path), foreign.length)

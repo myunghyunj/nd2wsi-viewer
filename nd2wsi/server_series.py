@@ -117,7 +117,8 @@ def _render_plate_frame_compat(
             patched = _attrs_with_colors(plate.attrs, col)
             windows, colors = render.display_params(patched)
             windows, gammas = render.parse_windows(win, windows)
-            img = render.composite(region, channels, windows, colors, plate.rgb, gammas)
+            img = render.composite(region, channels, windows, colors, plate.rgb, gammas,
+                                   white_is_zero=patched["nd2wsi"].get("white_is_zero", False))
             return render.encode_image(img, fmt)
     return plate.render_frame(t, p, z, k, channels, fmt, win)
 
@@ -553,6 +554,9 @@ def _pixel_payload(
         value = raw.item() if hasattr(raw, "item") else raw
         if isinstance(value, float) and not math.isfinite(value):
             value = None
+        elif isinstance(value, int) and abs(value) > (1 << 53) - 1:
+            # JSON numeric literals outside this range lose precision in the HUD.
+            value = str(value)
         values.append(
             {
                 "name": channels[i].get("label") or f"Channel {i}",
@@ -585,6 +589,7 @@ def _pixel_payload(
             "status": calibration.get("status", "unknown"),
             "source": calibration.get("source", "unknown"),
             "pixel_size_um": pixel_size,
+            **({"axes_um": calibration["axes_um"]} if calibration.get("axes_um") else {}),
         },
     }
 

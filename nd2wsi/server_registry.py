@@ -412,11 +412,9 @@ class SlideRegistry:
         self.astromap_downloads = AstromapDownloads(
             getattr(window_session, "exports_root", None)
         )
-        self.annotation_workspace = None
-        if window_session is not None:
-            from .annotation_workspace import AnnotationWorkspace
+        from .annotation_workspace import AnnotationWorkspace
 
-            self.annotation_workspace = AnnotationWorkspace(window_session)
+        self.annotation_workspace = AnnotationWorkspace(window_session)
         self._annotation_claim_lock = threading.Lock()
         self._agent_ui_lock = threading.Lock()
         self.on_remove = None
@@ -525,23 +523,6 @@ class SlideRegistry:
                     )
                     else None
                 )
-        if self.annotation_workspace is None:
-            try:
-                with self._annotation_claim_lock:
-                    return (
-                        sidecar_fn(path, attrs)
-                        if site is None
-                        else plate_sidecar_fn(path, attrs, site)
-                    )
-            except OSError as exc:
-                if exc.errno in readonly_errnos:
-                    fallback = (
-                        sidecar_fn(path, attrs, migrate=False)
-                        if site is None
-                        else plate_sidecar_fn(path, attrs, site, create_directory=False)
-                    )
-                    return fallback if fallback.is_file() else None
-                raise
         from .annotation_workspace import annotation_lock
 
         legacy_list: list[Path] = []
@@ -554,7 +535,9 @@ class SlideRegistry:
             return self.annotation_workspace.snapshot(
                 canonical, source=legacy_list[0] if legacy_list else None
             )
-        # Legacy migration is a write too; new user-window servers serialize it.
+        if canonical.exists():
+            return canonical
+        # Legacy migration also needs the same lock used by browser and native saves.
         try:
             with self._annotation_claim_lock, annotation_lock(canonical):
                 return (

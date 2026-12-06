@@ -422,3 +422,80 @@ def test_http_astromap_1500_korean_notes_over_16mib_roundtrips_through_transluce
             "firstMatch": True,
             "lastMatch": True,
         }
+
+
+def test_measurements_csv_download_uses_original_pixels_and_all_channels():
+    import csv
+
+    class Corrected(dict):
+        pass
+
+    original = np.arange(3 * 24, dtype=np.float32).reshape(3, 4, 6)
+    original[0, 0, 0] = np.nan
+    root = Corrected({"0": np.zeros_like(original)})
+    root.raw_level0 = original
+    st = make_state(width=6, height=4, root=root)
+    st.attrs["nd2wsi"].update(pixel_size_um=[0.5, 0.3], dtype="float32")
+    st.attrs["nd2wsi"]["levels"][0]["downsample"] = 1
+    st.manifest["h_correction"] = {"applied": True}
+    data = payload(measurements=True, channels=[], rois=[
+        {"number": 3, "x": 0, "y": 0, "w": 2, "h": 2, "note": "sample, 1"},
+    ])
+    with http_server(st) as (_, base):
+        req = urllib.request.Request(base + "api/astromap", json.dumps(data).encode(),
+                                     {"Content-Type": "application/json"})
+        with urllib.request.urlopen(req) as response:
+            result = json.load(response)
+        with urllib.request.urlopen(urllib.parse.urljoin(base, result["download_url"])) as response:
+            assert response.headers.get_content_type() == "text/csv"
+            rows = list(csv.DictReader(io.StringIO(response.read().decode("utf-8-sig"))))
+    assert len(rows) == 3
+    assert [row["channel"] for row in rows] == ["R", "G", "B"]
+    for channel, row in enumerate(rows):
+        assert row["note"] == "sample, 1" and row["roi"] == "3"
+        assert row["pixel_support"] == "full_rectangle_including_fill"
+        assert row["area_px"] == "4" and float(row["area_um2"]) == pytest.approx(0.6)
+        assert int(row["finite_pixels"]) == (3 if channel == 0 else 4)
+        assert float(row["mean_native"]) == pytest.approx(np.nanmean(original[channel, :2, :2]))
+
+
+def test_measurements_require_full_resolution_and_use_canonical_plate_scene(tmp_path):
+    import csv
+
+    values = np.ones((3, 60, 80), dtype=np.uint8)
+    calls = []
+    plate = SimpleNamespace(T=2, P=1, Z=4, z_home=0, frame_shape=values.shape,
+                            dtype=values.dtype, frame_view=lambda *args: calls.append(args) or values)
+    st = make_state(plate=plate)
+    st.attrs["nd2wsi"]["selection"] = {"p": 4}
+    plan = prepare(st, measurements=True, frame={"t": 1, "p": 0, "z": 2})
+    assert calls == [(1, 0, 2)]
+    with plan.write(tmp_path).open(encoding="utf-8-sig", newline="") as saved:
+        row = next(csv.DictReader(saved))
+    assert [row[key] for key in ("t", "p", "z", "area_um2")] == ["1", "4", "2", ""]
+    st.attrs["nd2wsi"]["kind"] = "overview-degraded"
+    with pytest.raises(am.AstromapError, match="original acquisition"):
+        prepare(st, measurements=True)
+
+
+@pytest.mark.parametrize(("dtype", "samples", "mean"), [
+    ("uint64", [2**64 - 1, 2**64 - 2], "18446744073709551614.5"),
+    ("int64", [-2**63, -2**63 + 1], "-9223372036854775807.5"),
+    ("float64", [1.7e308, 1.7e308], "1.7e308"),
+    ("float64", [1e16, 1.0, -1e16], str(1 / 3)),
+    ("float64", [np.nan, np.inf], ""),
+])
+def test_csv_means_at_dtype_limits(tmp_path, dtype, samples, mean):
+    import csv
+    from decimal import Decimal
+
+    a = np.array(samples, dtype=dtype).reshape(1, 1, -1)
+    st = make_state(width=len(samples), height=1, root={"0": a})
+    st.attrs["omero"]["channels"] = st.attrs["omero"]["channels"][:1]
+    plan = prepare(st, measurements=True, rois=[{"x": 0, "y": 0, "w": len(samples), "h": 1}])
+    with plan.write(tmp_path).open(encoding="utf-8-sig") as saved:
+        value = next(csv.DictReader(saved))["mean_native"]
+    if mean:
+        assert Decimal(value) == Decimal(mean)
+    else:
+        assert value == ""

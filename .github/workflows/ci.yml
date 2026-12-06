@@ -49,6 +49,56 @@ jobs:
       - name: Unit and integration tests (synthetic fixtures)
         run: uv run --frozen python -m pytest tests -q -m "not realdata" -n auto --dist loadfile
 
+  linux-source:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v5
+        with:
+          version: '0.12.10'
+          python-version: '3.13'
+      - name: Install locked source and format dependencies
+        run: uv sync --frozen --extra test --extra nd2export --extra svs --python 3.13
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify pixels, calibration, exports and cache integrity
+        run: >-
+          .venv/bin/python -m pytest -q -m 'not realdata'
+          tests/test_box_mean*.py tests/test_ometiff*.py tests/test_miniswhite.py tests/test_tiff_channel_reads.py
+          tests/test_perf_and_ometiff_export_p1.py tests/test_nd2_seq_reader.py
+          tests/test_single_file_writer.py tests/test_single_file_cache.py
+          tests/test_cache.py tests/test_cross_os_cache_portability.py tests/test_remote_cache_lock.py
+          tests/test_plate.py tests/test_plate_z_metadata.py tests/test_astromap_export.py tests/test_window_annotations.py
+          tests/test_annotation_geojson_js.py tests/test_keyboard_integration_js.py
+          tests/test_view_bookmarks_js.py tests/test_compare_landmark_files_js.py tests/test_compare_orientation_js.py
+      - name: Exercise whole-slide ROI controls in standalone Chromium
+        env:
+          ND2WSI_CHROMIUM_SMOKE: '1'
+        run: .venv/bin/python -m pytest -q tests/test_chromium_smoke.py
+      - name: Fetch checksum-verified real ND2 acquisitions
+        run: .venv/bin/python scripts/fetch_testdata.py
+      - name: Verify real ND2 conversion, ROI pixels and pyramid parity
+        run: >-
+          .venv/bin/python -m pytest -q -m realdata
+          tests/test_realdata.py tests/test_nd2_seq_reader.py tests/test_single_file_cache.py
+
+  macos-realdata:
+    if: github.event_name == 'pull_request'
+    uses: ./.github/workflows/realdata.yml
+    with:
+      ref: ${{ github.event.pull_request.head.sha }}
+
+  macos-beta:
+    if: github.event_name == 'pull_request'
+    uses: ./.github/workflows/macos-release.yml
+    with:
+      ref: ${{ github.event.pull_request.head.sha }}
+      native_gui: true
+
   package:
     runs-on: macos-15
     steps:

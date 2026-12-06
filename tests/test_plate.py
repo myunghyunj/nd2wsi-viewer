@@ -241,7 +241,8 @@ def test_source_reads_every_frame_where_it_belongs(plate_nd2):
         assert [(s["row"], s["col"]) for s in src.sites] == [(0, 0), (0, 1), (1, 0)]
         assert (src.rows, src.cols) == (2, 2)
         assert src.z_home == 0 and src.z_step_um == 5.0
-        assert len(src.times_ms) == T
+        # This fixture provides neither timestamps nor a nominal period.
+        assert src.times_ms == []
         plate = src.attrs["nd2wsi"]["plate"]
         assert plate["T"] == T and plate["P"] == P and plate["Z"] == Z
         assert plate["frameW"] == W and plate["frameH"] == H
@@ -537,12 +538,14 @@ def test_open_or_convert_skips_the_cache_for_plates(plate_nd2):
 
 
 def _wait_full(source, timeout=20.0):
-    t0 = time.time()
-    while time.time() - t0 < timeout:
+    deadline = time.monotonic() + timeout
+    while True:
         if source.store is not None and source.store.count() >= source.store.total:
             return True
-        time.sleep(0.05)
-    return False
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        time.sleep(min(0.05, remaining))
 
 
 def test_store_fills_in_the_background_and_serves_the_second_open(plate_nd2, monkeypatch):

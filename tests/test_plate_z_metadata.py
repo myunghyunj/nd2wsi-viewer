@@ -6,7 +6,23 @@ import numpy as np
 import pytest
 
 from nd2wsi import plate
+from nd2wsi.plate_layout import _nd2_time_metadata
 from nd2wsi.reader import ChannelInfo
+
+
+@pytest.mark.parametrize("nominal_ms", [None, 250.0])
+def test_incomplete_timestamps_preserve_only_recorded_nominal_period(nominal_ms):
+    recorded = [76.0, None, 603.0]
+    acquisition = SimpleNamespace(
+        experiment=[SimpleNamespace(type="TimeLoop", parameters=SimpleNamespace(periodMs=nominal_ms))],
+        frame_metadata=lambda t: SimpleNamespace(channels=[SimpleNamespace(
+            time=SimpleNamespace(relativeTimeMs=recorded[t]),
+        )]),
+        text_info={},
+    )
+    period, times, _ = _nd2_time_metadata(acquisition, 3, lambda t, p, z: t)
+    assert period == nominal_ms
+    assert times == []
 
 
 @pytest.mark.parametrize("direction", [True, False, None, "missing", 0, "false"])

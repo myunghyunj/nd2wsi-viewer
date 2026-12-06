@@ -451,16 +451,63 @@ wheels = [
 [[package]]
 name = "limnd2"
 version = "0.4.0"
-source = { registry = "https://pypi.laboratory-imaging.com/simple" }
+source = { url = "https://github.com/Laboratory-Imaging/limnd2/releases/download/v0.4.0/limnd2-0.4.0-py3-none-any.whl" }
 dependencies = [
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "numpy", version = "2.5.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "ome-types" },
 ]
-sdist = { url = "https://pypi.laboratory-imaging.com/packages/limnd2-0.4.0.tar.gz", hash = "sha256:079fd795942385733c352a83b1927cd484e87beb19516b4030fb833455a04ee7" }
 wheels = [
-    { url = "https://pypi.laboratory-imaging.com/packages/limnd2-0.4.0-py3-none-any.whl", hash = "sha256:8ff7f25fd389d9c9f6f3e9969553084f548290f8ef9b5b338ea4bab7cbb1d1ba" },
+    { url = "https://github.com/Laboratory-Imaging/limnd2/releases/download/v0.4.0/limnd2-0.4.0-py3-none-any.whl", hash = "sha256:b98c7107ea509d540bef5d660886f33ff8320801c07ec18714316f057e5e15af" },
 ]
+
+[package.metadata]
+requires-dist = [
+    { name = "build", marker = "extra == 'dev'" },
+    { name = "coverage", marker = "extra == 'dev'" },
+    { name = "czifile", marker = "extra == 'czi'" },
+    { name = "dask", marker = "extra == 'ome-zarr'" },
+    { name = "dask", marker = "extra == 'stitch'" },
+    { name = "fsspec", marker = "extra == 'ome-zarr'" },
+    { name = "h5py", marker = "extra == 'results'" },
+    { name = "imagecodecs", marker = "extra == 'czi'" },
+    { name = "imagecodecs", marker = "extra == 'legacy'" },
+    { name = "limnd2", extras = ["all"], marker = "extra == 'dev'" },
+    { name = "limnd2", extras = ["commonff"], marker = "extra == 'all'" },
+    { name = "limnd2", extras = ["czi"], marker = "extra == 'all'" },
+    { name = "limnd2", extras = ["legacy"], marker = "extra == 'all'" },
+    { name = "limnd2", extras = ["olympus"], marker = "extra == 'all'" },
+    { name = "limnd2", extras = ["ome-zarr"], marker = "extra == 'dev'" },
+    { name = "limnd2", extras = ["results"], marker = "extra == 'all'" },
+    { name = "limnd2", extras = ["stitch"], marker = "extra == 'dev'" },
+    { name = "mkdocs", marker = "extra == 'dev'" },
+    { name = "mkdocs-material", marker = "extra == 'dev'" },
+    { name = "mkdocstrings", extras = ["python"], marker = "extra == 'dev'" },
+    { name = "multiview-stitcher", marker = "extra == 'stitch'" },
+    { name = "mypy", marker = "extra == 'dev'" },
+    { name = "numpy" },
+    { name = "oiffile", marker = "extra == 'olympus'" },
+    { name = "ome-types" },
+    { name = "ome-types", marker = "extra == 'commonff'" },
+    { name = "ome-zarr", marker = "extra == 'ome-zarr'", specifier = ">=0.16" },
+    { name = "pandas", marker = "extra == 'results'" },
+    { name = "pillow", marker = "extra == 'commonff'" },
+    { name = "py7zr", marker = "extra == 'dev'" },
+    { name = "pyright", marker = "extra == 'dev'" },
+    { name = "pytest", marker = "extra == 'dev'" },
+    { name = "pytest-cov", marker = "extra == 'dev'" },
+    { name = "pytest-html", marker = "extra == 'dev'" },
+    { name = "s3fs", marker = "extra == 'ome-zarr'" },
+    { name = "setuptools", marker = "extra == 'dev'" },
+    { name = "setuptools-scm", extras = ["toml"], marker = "extra == 'dev'", specifier = ">=8" },
+    { name = "tifffile", marker = "extra == 'commonff'" },
+    { name = "twine", marker = "extra == 'dev'" },
+    { name = "uv", marker = "extra == 'dev'" },
+    { name = "wheel", marker = "extra == 'dev'" },
+    { name = "zarr", marker = "extra == 'commonff'", specifier = ">=3" },
+    { name = "zarr", marker = "extra == 'ome-zarr'", specifier = ">=3" },
+]
+provides-extras = ["results", "stitch", "commonff", "ome-zarr", "czi", "olympus", "legacy", "all", "dev"]
 
 [[package]]
 name = "locket"
@@ -497,7 +544,7 @@ legacy = [
 
 [[package]]
 name = "nd2wsi-viewer"
-version = "2.6.11"
+version = "2.6.14"
 source = { editable = "." }
 dependencies = [
     { name = "dask", extra = ["array"] },
@@ -544,7 +591,7 @@ requires-dist = [
     { name = "av", marker = "extra == 'sdpc'", specifier = "==16.0.1", index = "https://pypi.org/simple" },
     { name = "dask", extras = ["array"], specifier = ">=2023.5" },
     { name = "imagecodecs", marker = "extra == 'svs'", specifier = ">=2023.9" },
-    { name = "limnd2", marker = "extra == 'nd2export'", specifier = ">=0.4", index = "https://pypi.laboratory-imaging.com/simple" },
+    { name = "limnd2", marker = "extra == 'nd2export'", url = "https://github.com/Laboratory-Imaging/limnd2/releases/download/v0.4.0/limnd2-0.4.0-py3-none-any.whl" },
     { name = "nd2", specifier = ">=0.10" },
     { name = "nd2", extras = ["legacy"], marker = "extra == 'legacy'" },
     { name = "numcodecs", specifier = ">=0.12" },

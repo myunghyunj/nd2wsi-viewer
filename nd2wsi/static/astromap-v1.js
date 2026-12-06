@@ -21,11 +21,12 @@
     return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
   }
 
-  function selectedRois(annotations) {
+  function selectedRois(annotations, includeNumber = false) {
     return annotations.filter((a) => a.type === "box" && a.astromap === true)
-      .map((a, i) => ({ ...a, note: a.text || String(i + 1) }))
+      .map((a, i) => ({ ...a, number: i + 1, note: a.text || String(i + 1) }))
       .filter((a) => a.astromapEnabled !== false)
-      .map((a) => ({ x: a.x, y: a.y, w: a.w, h: a.h, note: a.note, enabled: true }));
+      .map((a) => ({ x: a.x, y: a.y, w: a.w, h: a.h, note: a.note, enabled: true,
+        ...(includeNumber ? {number: a.number} : {}) }));
   }
 
   function exportSize(width, height) {
