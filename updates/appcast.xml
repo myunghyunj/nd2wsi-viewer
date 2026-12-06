@@ -4,6 +4,21 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <channel>
         <title>nd2wsi-viewer</title>
         <item>
+            <title>2.6.14</title>
+            <pubDate>Sun, 06 Dec 2026 14:13:00 GMT</pubDate>
+            <sparkle:version>2.6.14</sparkle:version>
+            <sparkle:shortVersionString>2.6.14</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description><![CDATA[<h2>Reliable macOS SVG and region exports</h2>
+<ul>
+<li>Keep large Scale bar + SVG, OME-TIFF, ND2, and Astromap exports active while the macOS Save dialog stays open instead of timing out mid-stream and leaving truncated files that fail to open in Adobe Illustrator (<code>[STEX]</code>).</li>
+<li>Stage macOS WebKit downloads into sibling temporary files with byte-length verification and atomic replacement so <strong>Replace</strong> overwrites existing exports cleanly and interrupted downloads leave no partial files behind.</li>
+</ul>
+<p><a href="https://github.com/myunghyunj/nd2wsi-viewer/blob/v2.6.14/docs/release-notes-2.6.14.md">Full release notes</a></p>]]></description>
+            <enclosure url="https://github.com/myunghyunj/nd2wsi-viewer/releases/download/v2.6.14/nd2wsi-viewer-2.6.14-macos-arm64.dmg" length="135918256" type="application/octet-stream" sparkle:edSignature="Jp7ryMPqqDgZlHgrFApvz5oUqDiOC0tgzMpt/HbaAHV/VxfCib7Zhc5g+FXRYG2vpMMjaaQ67Yyi7bVo+kbbDg=="></enclosure>
+        </item>
+        <item>
             <title>2.6.13</title>
             <pubDate>Thu, 03 Dec 2026 05:34:41 GMT</pubDate>
             <sparkle:version>2.6.13</sparkle:version>
@@ -740,6 +755,6 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
         </item>
     </channel>
 </rss><!-- sparkle-signatures:
-edSignature: x4VxjezJQxliZHoGZLSI1adHCLQYuWpl32u/jX//9rXPso+E8cyC5uUM+8w8fqWGAM98G8x9wnwQveOTqHMvDw==
-length: 77634
+edSignature: jr12l3sq53zWCvSfxPDkwvryQaHeWCqjFvPRQXePRPvPrJ2Bor83MavfxMx0GSwJy/URh/9DAlAEj1FBfDNNBw==
+length: 79076
 -->
