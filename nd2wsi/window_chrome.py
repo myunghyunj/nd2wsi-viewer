@@ -7,10 +7,13 @@ imports inside macOS operations so importing the shell stays safe on Windows.
 
 from __future__ import annotations
 
+import os
 import sys
 import threading
 import time
+import uuid
 from collections.abc import Callable
+from pathlib import Path
 
 
 def _redact_url_for_log(url: object) -> str:
@@ -341,6 +344,235 @@ def wire_file_drop(window, *, logger: Callable[[str], None]):
 
 
 _WINDOW_MENU_TARGET_CLASSES: dict[type, type] = {}
+_DOWNLOAD_DELEGATE_CLASSES: dict[type, type] = {}
+_ACTIVE_DOWNLOAD_DELEGATES: set[object] = set()
+_LAST_DOWNLOAD_DIR: Path | None = None
+
+
+def _download_stage_path(final_path: Path) -> Path:
+    """Unique hidden sibling path so WKDownload never writes directly to target.
+
+    Using a fixed-length ASCII name avoids macOS 255-byte filename limits on
+    long UTF-8 slide names and keeps staging on the same mount for atomic
+    ``os.replace``.
+    """
+    return final_path.parent / f".nd2wsi-download-{uuid.uuid4().hex}"
+
+
+def _commit_download_stage(
+    part_path: Path | None,
+    final_path: Path | None,
+    *,
+    expected_bytes: int | None = None,
+) -> tuple[bool, str]:
+    """Verify a staged download and atomically move it into place."""
+    if part_path is None or final_path is None:
+        return False, "Export destination was not selected."
+    try:
+        if not part_path.is_file():
+            return False, f"Exported file {final_path.name} was not written."
+        actual = part_path.stat().st_size
+        if expected_bytes is not None and expected_bytes >= 0 and actual != expected_bytes:
+            part_path.unlink(missing_ok=True)
+            return (
+                False,
+                f"Export of {final_path.name} was incomplete "
+                f"({actual:,} of {expected_bytes:,} bytes received). Please try again.",
+            )
+        os.replace(part_path, final_path)
+        return True, ""
+    except OSError as exc:
+        try:
+            part_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return False, f"Could not save {final_path.name}: {exc}"
+
+
+def _abort_download_stage(part_path: Path | None) -> None:
+    """Remove any incomplete staged download file (best effort)."""
+    if part_path is None:
+        return
+    try:
+        part_path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _show_download_alert(appkit, title: str, message: str, *, logger: Callable[[str], None]) -> None:
+    try:
+        alert = appkit.NSAlert.new()
+        alert.setMessageText_(title)
+        alert.setInformativeText_(message)
+        alert.runModal()
+    except Exception as exc:
+        logger(f"download alert failed: {exc!r}")
+
+
+def _download_delegate_class(appkit, foundation):
+    base = appkit.NSObject
+    cached = _DOWNLOAD_DELEGATE_CLASSES.get(base)
+    if cached is not None:
+        return cached
+
+    class ND2WSIDownloadDelegate(base):
+        _logger: Callable[[str], None] = staticmethod(lambda _msg: None)
+        _show_alerts: bool = True
+
+        def download_decideDestinationUsingResponse_suggestedFilename_completionHandler_(
+            self, _download, response, suggestedFilename, completionHandler
+        ):
+            global _LAST_DOWNLOAD_DIR
+            logger = type(self)._logger
+            self._final_path = None
+            self._part_path = None
+            self._expected_len = None
+            self._user_cancelled = False
+            try:
+                expected = (
+                    response.expectedContentLength()
+                    if response is not None and hasattr(response, "expectedContentLength")
+                    else -1
+                )
+                if expected is not None and int(expected) >= 0:
+                    self._expected_len = int(expected)
+
+                save_dlg = appkit.NSSavePanel.savePanel()
+                initial_dir = _LAST_DOWNLOAD_DIR
+                if initial_dir is None or not initial_dir.is_dir():
+                    dirs = foundation.NSSearchPathForDirectoriesInDomains(
+                        foundation.NSDownloadsDirectory,
+                        foundation.NSUserDomainMask,
+                        True,
+                    )
+                    initial_dir = Path(str(dirs[0])) if dirs else Path.home() / "Downloads"
+                save_dlg.setDirectoryURL_(foundation.NSURL.fileURLWithPath_(str(initial_dir)))
+                save_dlg.setNameFieldStringValue_(str(suggestedFilename or "export"))
+                ok_code = getattr(
+                    appkit,
+                    "NSModalResponseOK",
+                    getattr(appkit, "NSFileHandlingPanelOKButton", 1),
+                )
+                if save_dlg.runModal() == ok_code:
+                    dest_url = save_dlg.URL()
+                    raw = str(dest_url.path()) if dest_url is not None else str(save_dlg.filename())
+                    final_path = Path(raw)
+                    _LAST_DOWNLOAD_DIR = final_path.parent
+                    part_path = _download_stage_path(final_path)
+                    self._final_path = final_path
+                    self._part_path = part_path
+                    completionHandler(foundation.NSURL.fileURLWithPath_(str(part_path)))
+                else:
+                    self._user_cancelled = True
+                    completionHandler(None)
+            except Exception as exc:
+                logger(f"download save panel failed: {exc!r}")
+                self._user_cancelled = False
+                completionHandler(None)
+
+        def downloadDidFinish_(self, _download):
+            cls = type(self)
+            part = getattr(self, "_part_path", None)
+            final = getattr(self, "_final_path", None)
+            expected = getattr(self, "_expected_len", None)
+            try:
+                ok, error_msg = _commit_download_stage(
+                    part, final, expected_bytes=expected
+                )
+                if ok and final is not None:
+                    try:
+                        size = final.stat().st_size
+                    except OSError:
+                        size = -1
+                    cls._logger(f"download saved: {final.name} ({size} bytes)")
+                else:
+                    cls._logger(f"download commit failed: {error_msg}")
+                    if cls._show_alerts:
+                        _show_download_alert(
+                            appkit, "Export incomplete", error_msg, logger=cls._logger
+                        )
+            finally:
+                _ACTIVE_DOWNLOAD_DELEGATES.discard(self)
+
+        def download_didFailWithError_resumeData_(self, _download, error, _resumeData):
+            cls = type(self)
+            part = getattr(self, "_part_path", None)
+            final = getattr(self, "_final_path", None)
+            cancelled = bool(getattr(self, "_user_cancelled", False))
+            try:
+                _abort_download_stage(part)
+                if not cancelled:
+                    desc = (
+                        str(error.localizedDescription())
+                        if error is not None and hasattr(error, "localizedDescription")
+                        else str(error or "Unknown download error")
+                    )
+                    target_name = final.name if final is not None else "file"
+                    cls._logger(f"download failed ({target_name}): {desc}")
+                    if cls._show_alerts:
+                        _show_download_alert(
+                            appkit,
+                            "Export failed",
+                            f"Could not finish saving {target_name} ({desc}). "
+                            "No partial file was kept; please try exporting again.",
+                            logger=cls._logger,
+                        )
+            finally:
+                _ACTIVE_DOWNLOAD_DELEGATES.discard(self)
+
+    _DOWNLOAD_DELEGATE_CLASSES[base] = ND2WSIDownloadDelegate
+    return ND2WSIDownloadDelegate
+
+
+def install_macos_download_delegate(
+    *, logger: Callable[[str], None], show_alerts: bool = True
+) -> bool:
+    """Replace pywebview's Cocoa DownloadDelegate with atomic, error-safe saving.
+
+    pywebview 6's default DownloadDelegate passes the chosen destination URL
+    straight to WKDownload and implements no failure callback:
+      1. Choosing "Replace" on an existing file fails silently (-999 cancelled)
+         because WKDownload refuses destinations that already exist.
+      2. Any mid-transfer disconnect leaves a partial/truncated file on disk
+         with no error alert.
+      3. Each download leaks a retained delegate object.
+
+    Staging to a hidden sibling file and atomically replacing on completion
+    fixes all three without changing the native Save dialog UX.
+    """
+    if sys.platform != "darwin":
+        return False
+    try:
+        import AppKit
+        import Foundation
+        import objc
+        from webview.platforms.cocoa import BrowserView
+
+        delegate_cls = _download_delegate_class(AppKit, Foundation)
+        delegate_cls._logger = staticmethod(logger)
+        delegate_cls._show_alerts = bool(show_alerts)
+        BrowserView.DownloadDelegate = delegate_cls
+
+        def webView_navigationAction_didBecomeDownload_(self, _webview, _action, download):
+            delegate = BrowserView.DownloadDelegate.alloc().init()
+            _ACTIVE_DOWNLOAD_DELEGATES.add(delegate)
+            download.setDelegate_(delegate)
+
+        objc.classAddMethods(
+            BrowserView.BrowserDelegate,
+            [
+                objc.selector(
+                    webView_navigationAction_didBecomeDownload_,
+                    selector=b"webView:navigationAction:didBecomeDownload:",
+                    signature=b"v@:@@@",
+                ),
+            ],
+        )
+        logger("macOS atomic download delegate installed")
+        return True
+    except Exception as exc:
+        logger(f"macOS download delegate install failed: {exc!r}")
+        return False
 
 
 def _window_menu_target_class(appkit):

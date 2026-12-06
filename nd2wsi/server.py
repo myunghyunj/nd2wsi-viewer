@@ -35,6 +35,8 @@ import json
 import math
 import os
 import re
+import selectors
+import socket
 import socketserver
 import sys
 import threading
@@ -379,6 +381,26 @@ _CSP_HEADER = (
 )
 
 
+# Download responses (ROI exports, AstroMap bundles) write through a selector
+# poll so a user pausing in a native Save dialog (e.g. macOS NSSavePanel) never
+# trips the 15 s idle-connection socket timeout and leaves a truncated file.
+_DOWNLOAD_WRITE_CHUNK = 262_144
+_DOWNLOAD_POLL_S = 0.25
+
+
+class _DownloadWriter:
+    """File-like adapter routing streamed download writes through the handler."""
+
+    def __init__(self, handler: Any) -> None:
+        self._handler = handler
+
+    def write(self, chunk: bytes | bytearray | memoryview) -> int:
+        return self._handler._write_download_bytes(chunk)
+
+    def flush(self) -> None:
+        self._handler.wfile.flush()
+
+
 def make_handler(
     registry: SlideRegistry, token: str = ""
 ) -> type[BaseHTTPRequestHandler]:
@@ -473,6 +495,65 @@ def make_handler(
             finally:
                 self.connection.settimeout(previous_timeout)
 
+        def _write_download_bytes(self, data: bytes | bytearray | memoryview) -> int:
+            """Write download bytes without tripping the idle-connection timeout.
+
+            macOS WKDownload pauses reading after ~1 MiB while NSSavePanel waits
+            for a filename. Keeping the 15 s socket timeout armed during the body
+            write severs the TCP stream once the loopback buffer fills and leaves
+            a truncated 1 MiB file on disk. Poll writability instead so active
+            Save dialogs and slow disks survive indefinitely while client
+            disconnects and server shutdown still abort promptly.
+            """
+            view = memoryview(data).cast("B")
+            total = len(view)
+            if not total:
+                return 0
+            sock = getattr(self, "connection", None)
+            if not (
+                sock is not None
+                and getattr(self.wfile, "_sock", None) is sock
+                and hasattr(sock, "send")
+                and hasattr(sock, "fileno")
+                and hasattr(sock, "gettimeout")
+                and hasattr(sock, "settimeout")
+            ):
+                self.wfile.write(data)
+                return total
+            try:
+                fd = sock.fileno()
+            except OSError:
+                fd = -1
+            if fd < 0:
+                self.wfile.write(data)
+                return total
+            self.wfile.flush()
+            previous_timeout = sock.gettimeout()
+            offset = 0
+            try:
+                sock.settimeout(0.0)
+                with selectors.DefaultSelector() as sel:
+                    sel.register(sock, selectors.EVENT_WRITE)
+                    while offset < total:
+                        if getattr(self.server, "_shutting_down", False):
+                            raise ConnectionResetError("server shutting down")
+                        events = sel.select(timeout=_DOWNLOAD_POLL_S)
+                        if not events:
+                            continue
+                        try:
+                            sent = sock.send(view[offset : offset + _DOWNLOAD_WRITE_CHUNK])
+                        except BlockingIOError:
+                            continue
+                        if sent <= 0:
+                            raise BrokenPipeError("client disconnected")
+                        offset += sent
+            finally:
+                try:
+                    sock.settimeout(previous_timeout)
+                except OSError:
+                    pass
+            return total
+
         def _send(
             self,
             code: int,
@@ -496,6 +577,9 @@ def make_handler(
                 ):
                     # Shed idle keep-alive sockets before the pool saturates.
                     self.close_connection = True
+            is_download = any(
+                k.lower() == "content-disposition" for k in (extra or ())
+            )
             # As in _stream_file: once the status line may be out, a failed
             # write cannot become an error reply inside this one's declared
             # length. _error drops the connection instead.
@@ -510,10 +594,11 @@ def make_handler(
                 for k, v in (extra or {}).items():
                     self.send_header(k, v)
                 self.end_headers()
-                self.wfile.write(body)
+                if is_download:
+                    self._write_download_bytes(body)
+                else:
+                    self.wfile.write(body)
                 if rejecting_post:
-                    import socket
-
                     self.wfile.flush()
                     try:
                         self.connection.shutdown(socket.SHUT_WR)
@@ -555,7 +640,7 @@ def make_handler(
                 self.send_header("Content-Disposition", disposition)
                 self._policy_headers("no-store")
                 self.end_headers()
-                write_body(self.wfile)
+                write_body(_DownloadWriter(self))
             except BaseException:
                 self.close_connection = True
                 raise
