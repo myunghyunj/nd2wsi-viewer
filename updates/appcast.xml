@@ -4,6 +4,21 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <channel>
         <title>nd2wsi-viewer</title>
         <item>
+            <title>2.6.15</title>
+            <pubDate>Mon, 07 Dec 2026 14:34:25 GMT</pubDate>
+            <sparkle:version>2.6.15</sparkle:version>
+            <sparkle:shortVersionString>2.6.15</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description><![CDATA[<h2>Initial pyramidal cache Shading Correction prompt</h2>
+<ul>
+<li>Prompt Yes/No before initial pyramidal cache generation on uncached eligible ND2 scans across the start screen and tab additions, and individually per eligible file when opening multiple files simultaneously.</li>
+<li>Choosing <strong>Yes</strong> generates the corrected <code>nd2wsi-cache/5</code> pyramid in one pass and automatically falls back to a regular pyramid if no valid shading pattern is detected (<code>unchanged</code>); choosing <strong>No</strong> or dismissing the prompt generates a regular pyramid directly.</li>
+</ul>
+<p><a href="https://github.com/myunghyunj/nd2wsi-viewer/blob/v2.6.15/docs/release-notes-2.6.15.md">Full release notes</a></p>]]></description>
+            <enclosure url="https://github.com/myunghyunj/nd2wsi-viewer/releases/download/v2.6.15/nd2wsi-viewer-2.6.15-macos-arm64.dmg" length="133441665" type="application/octet-stream" sparkle:edSignature="ca6EI3Av6GcfUil/pV5jeZZ9Ip0STn2l4vevIa0d7f5nc48zGWAtL5zcSlYPd+evsfs4M8y4X7IZeHaM1vZ9DQ=="></enclosure>
+        </item>
+        <item>
             <title>2.6.14</title>
             <pubDate>Sun, 06 Dec 2026 14:13:00 GMT</pubDate>
             <sparkle:version>2.6.14</sparkle:version>
@@ -755,6 +770,6 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
         </item>
     </channel>
 </rss><!-- sparkle-signatures:
-edSignature: jr12l3sq53zWCvSfxPDkwvryQaHeWCqjFvPRQXePRPvPrJ2Bor83MavfxMx0GSwJy/URh/9DAlAEj1FBfDNNBw==
-length: 79076
+edSignature: mIi0Is5KUS9D3GHBE+qjFPb91YFHnJpfZQ9VJ5MND+Es/fl4id07kCShckg2OBopJ9d0Pwj1xkinZO880L35Aw==
+length: 80584
 -->
