@@ -20,6 +20,7 @@
 
 ## Recent updates
 
+- **Initial pyramidal cache Shading Correction prompt (`2.6.15`).** Prompt Yes/No before initial pyramidal cache generation on uncached eligible ND2 scans (both on the start screen and when adding tabs, and individually per eligible file when opening multiple files at once), automatically falling back to a regular pyramid if no valid pattern is detected (`unchanged`), **No** is selected, or the prompt is dismissed. [2.6.15 release notes](docs/release-notes-2.6.15.md).
 - **Reliable macOS SVG & file exports (`2.6.14`).** Keep large SVG, OME-TIFF, ND2, and Astromap downloads active while the macOS Save dialog stays open (preventing truncated SVG files and Adobe Illustrator `[STEX]` open errors), stage macOS downloads atomically so **Replace** overwrites existing exports cleanly, and pin `limnd2` `0.4.0` to its SHA-256-verified GitHub release wheel. [2.6.14 release notes](docs/release-notes-2.6.14.md).
 - **Quantitative TIFF corrections and reproducible views (`2.6.13`).** Open the correct channel metadata and pixel calibration for each OME-TIFF specimen, export native Astromap ROI measurements, and share named fields of view or comparison landmarks. Concurrent annotation edits now produce a recovery draft. [2.6.13 release notes](docs/release-notes-2.6.13.md).
 - **Faster direct-to-SQLite `.nd2svs` pyramid caching & sequential ND2 overview streaming (`2.6.12`):** write Zarr v2 metadata and Blosc-compressed tiles straight into a single staging `.nd2svs` SQLite container with bounded batching, coordinate accounting, and reopened `rowid`-ordered SHA-256 verification (cutting temporary staging disk usage by ~50%), and stream uncompressed interleaved ND2 planes sequentially during `overview=True` builds (**5.7×–6.9× faster** end-to-end overview caching and **~72–75% lower peak RSS** on 14–17 GiB four-channel exFAT scans on Apple silicon) with bit-identical pixels and full 2.6.10/2.6.11 cache compatibility. [2.6.12 release notes](docs/release-notes-2.6.12.md).
@@ -41,10 +42,10 @@
 
 ## Download
 
-| Platform | Download · 2.6.14 | Requirements |
+| Platform | Download | Requirements |
 | --- | --- | --- |
-| macOS | [DMG](https://github.com/myunghyunj/nd2wsi-viewer/releases/download/v2.6.14/nd2wsi-viewer-2.6.14-macos-arm64.dmg) | Apple silicon · macOS 14 or later |
-| Windows | [Installer](https://github.com/myunghyunj/nd2wsi-viewer/releases/download/v2.6.14/nd2wsi-viewer-2.6.14-windows-x64-setup.exe) · [Portable ZIP](https://github.com/myunghyunj/nd2wsi-viewer/releases/download/v2.6.14/nd2wsi-viewer-2.6.14-windows-x64.zip) | Windows 11 (x64, or ARM64 via x64 emulation) · WebView2 |
+| macOS (2.6.15) | [DMG](https://github.com/myunghyunj/nd2wsi-viewer/releases/download/v2.6.15/nd2wsi-viewer-2.6.15-macos-arm64.dmg) | Apple silicon · macOS 14 or later |
+| Windows (2.6.14) | [Installer](https://github.com/myunghyunj/nd2wsi-viewer/releases/download/v2.6.14/nd2wsi-viewer-2.6.14-windows-x64-setup.exe) · [Portable ZIP](https://github.com/myunghyunj/nd2wsi-viewer/releases/download/v2.6.14/nd2wsi-viewer-2.6.14-windows-x64.zip) | Windows 11 (x64, or ARM64 via x64 emulation) · WebView2 |
 
 On macOS, drag the app into **Applications**; on first launch, choose **System Settings → Privacy & Security → Open Anyway** once (ad-hoc signed; signed Sparkle updates run from **nd2wsi-viewer → Check for Updates…** thereafter). On Windows, run the per-user **Installer** (no administrator prompt) or extract the entire **Portable ZIP** keeping `_internal` beside `nd2wsi-viewer.exe`, and allow the SmartScreen unsigned-publisher prompt if shown (verify against the accompanying `.sha256` checksum). See the [installation guide](docs/user-guide.md#get-started).
 

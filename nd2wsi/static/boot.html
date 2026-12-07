@@ -66,7 +66,7 @@
 </div></div>
 <button id="update" type="button">Check for Updates…</button>
 <script>
-  let busy = false, polling = null, pollGen = 0, queuedDrops = [], dragDepth = 0;
+  let busy = false, picking = false, prompting = false, polling = null, pollGen = 0, queuedDrops = [], dragDepth = 0;
   const drop = document.getElementById('drop');
   function setStatus(t){ document.getElementById('status').textContent = t || ''; }
   const bar = document.getElementById('bar'), fill = document.getElementById('fill');
@@ -96,14 +96,64 @@
   }
   function begin(){ pollGen += 1; clearInterval(polling); busy = true; polling = setInterval(poll, 400); }
   function end(msg){ pollGen += 1; clearInterval(polling); polling = null; busy = false; setStatus(msg || ''); bar.style.display='none'; document.getElementById('pct').textContent=''; }
+  function callOpenPaths(paths, shadowChoices){
+    if (shadowChoices && Object.keys(shadowChoices).length > 0) {
+      return pywebview.api.open_paths(paths, shadowChoices);
+    }
+    return pywebview.api.open_paths(paths);
+  }
+  async function resolveBootShadowChoices(paths){
+    const promptApi = window.Nd2InitialShadingPrompt;
+    const inspect = window.pywebview?.api?.inspect_open_paths;
+    if (!Array.isArray(paths) || !paths.length || typeof promptApi?.resolveChoices !== 'function' || typeof inspect !== 'function') {
+      return null;
+    }
+    if (typeof window.pywebview?.api?.window_context === 'function') {
+      try {
+        const wctx = await window.pywebview.api.window_context();
+        if (wctx && (wctx.gui_smoke === true || wctx.role === 'agent')) return null;
+      } catch (_) {}
+    }
+    prompting = true;
+    try {
+      const items = await inspect(paths);
+      if (!Array.isArray(items) || !items.some(it => it && it.eligible === true)) return null;
+      const result = await promptApi.resolveChoices(items, { doc: document });
+      const raw = result?.choices || {};
+      const entries = Object.entries(raw);
+      if (!entries.some(([, v]) => v === true)) return null;
+      const choices = {};
+      for (const [k, v] of entries) choices[k] = v === true;
+      return choices;
+    } catch (_) {
+      return null;
+    } finally {
+      prompting = false;
+    }
+  }
   async function drainQueued(lastUrl){
     let url = lastUrl;
     while (queuedDrops.length) {
       const next = queuedDrops.splice(0);
-      const u = await pywebview.api.open_paths(next);
+      const shadowChoices = await resolveBootShadowChoices(next);
+      const u = await callOpenPaths(next, shadowChoices);
       if (u) url = u;
     }
     return url;
+  }
+  function launchWithPrompt(paths, skipPrompt = false){
+    if (!Array.isArray(paths) || !paths.length || typeof window.pywebview?.api?.open_paths !== 'function') return;
+    const canPrompt = !skipPrompt
+      && typeof window.Nd2InitialShadingPrompt?.resolveChoices === 'function'
+      && typeof window.pywebview?.api?.inspect_open_paths === 'function';
+    if (!canPrompt) {
+      go(callOpenPaths(paths, null));
+      return;
+    }
+    return (async () => {
+      const shadowChoices = await resolveBootShadowChoices(paths);
+      go(callOpenPaths(paths, shadowChoices));
+    })();
   }
   function go(promise){
     begin();
@@ -121,15 +171,35 @@
   }
   document.getElementById('recent-files').addEventListener('click', ev => ev.stopPropagation());
   drop.addEventListener('click', () => {
-    if (!busy && window.pywebview?.api?.open_slide) go(pywebview.api.open_slide());
+    if (busy || picking || prompting) return;
+    const api = window.pywebview?.api;
+    if (!api) return;
+    if (typeof api.pick_paths === 'function') {
+      picking = true;
+      Promise.resolve(api.pick_paths()).then(picked => {
+        picking = false;
+        if (picked && picked.length) {
+          launchWithPrompt(picked);
+        } else if (queuedDrops.length && !busy && !prompting) {
+          launchWithPrompt(queuedDrops.splice(0));
+        }
+      }).catch(e => {
+        picking = false;
+        setStatus('failed: ' + e);
+      });
+      return;
+    }
+    if (window.pywebview?.api?.open_slide) go(window.pywebview.api.open_slide());
   });
   // pywebview 6 delivers dropped-file paths through a Python-side DOM
   // handler, which calls __pydrop with the real path. The JS listeners
   // below only run the visuals.
   window.__pydrop_multi = paths => {
-    if (busy) { queuedDrops.push(...(paths || [])); return; }
+    const list = Array.isArray(paths) ? paths : (paths ? [paths] : []);
+    if (!list.length) return;
+    if (busy || picking || prompting) { queuedDrops.push(...list); return; }
     if (!window.pywebview?.api?.open_paths) return;
-    go(pywebview.api.open_paths(paths));
+    launchWithPrompt(list);
   };
   window.__pydrop = path => window.__pydrop_multi([path]);
   document.addEventListener('dragover', ev => ev.preventDefault(), true);
@@ -159,10 +229,10 @@
     }
     return '';
   }
-  function openRecentPath(path){
-    if (busy || !path) return;
+  async function openRecentPath(path){
+    if (busy || picking || prompting || !path) return;
     if (typeof window.pywebview?.api?.open_paths === 'function') {
-      go(window.pywebview.api.open_paths([path]));
+      await launchWithPrompt([path]);
       return;
     }
     if (typeof window.pywebview?.api?.open_path === 'function') {
@@ -170,12 +240,37 @@
       return;
     }
     if (typeof fetch === 'function') {
+      let shadowCorrection = false;
+      if (typeof window.Nd2InitialShadingPrompt?.resolveChoices === 'function') {
+        prompting = true;
+        try {
+          const pre = await fetch(bootApiUrl('/api/open/preflight'), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ paths: [path] }),
+          });
+          if (pre && pre.ok && typeof pre.json === 'function') {
+            const data = await pre.json();
+            const items = Array.isArray(data?.items) ? data.items : [];
+            if (items.some(it => it && it.eligible === true)) {
+              const res = await window.Nd2InitialShadingPrompt.resolveChoices(items, { doc: document });
+              shadowCorrection = Object.values(res?.choices || {}).some(v => v === true);
+            }
+          }
+        } catch (_) {
+          shadowCorrection = false;
+        } finally {
+          prompting = false;
+        }
+      }
+      if (busy) return;
       busy = true;
       setStatus('opening ' + (String(path).split(/[\\/]/).pop() || path) + ' …');
+      const payload = shadowCorrection ? { path, shadow_correction: true } : { path };
       fetch(bootApiUrl('/api/open'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ path }),
+        body: JSON.stringify(payload),
       }).then(r => r.json()).then(d => {
         const nextUrl = safeSlideUrl(d?.url, d?.sid);
         if (nextUrl) location.replace(nextUrl);
@@ -222,7 +317,16 @@
   }
   loadRecentFiles();
   window.addEventListener('pywebviewready', () => {
-    pywebview.api.pending().then(p => { if (p && !busy) go(pywebview.api.open_slide()); });
+    if (typeof pywebview.api?.take_initial_paths === 'function') {
+      Promise.resolve(pywebview.api.take_initial_paths()).then(info => {
+        const paths = Array.isArray(info?.paths) ? info.paths : [];
+        if (paths.length && !busy && !picking && !prompting) {
+          launchWithPrompt(paths, info?.prompt === false);
+        }
+      }).catch(() => {});
+    } else {
+      pywebview.api.pending().then(p => { if (p && !busy) go(pywebview.api.open_slide()); });
+    }
     if (typeof pywebview.api?.recent_files === 'function') {
       Promise.resolve(pywebview.api.recent_files())
         .then(data => { if (data && document.getElementById('recent-files')?.hidden) renderRecentFiles(data); })

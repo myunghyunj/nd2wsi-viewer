@@ -1387,13 +1387,15 @@ def _build_and_commit_cache(
     hooks: _FacadeHooks,
     validate_fn: Callable[[Path], None],
     refuse_if_newer_fn: Callable[[], None],
+    overview: bool | None = None,
 ) -> None:
     from .cache import commit_container, quarantine, quick_fingerprint, sweep_stale_builds
     from .migration import pack_directory
 
     sweep_stale_builds(container.parent, owned_families=(container.name,))
     resolved_tile = tile if tile is not None else hooks.auto_tile(container)
-    overview = kind == "auto" and _overview_eligible(slide, selection, resolved_tile)
+    if overview is None:
+        overview = kind == "auto" and _overview_eligible(slide, selection, resolved_tile)
     before = quick_fingerprint(slide)
 
     if hooks.convert_is_default:
@@ -1473,12 +1475,225 @@ def _build_and_commit_cache(
         raise
 
 
+def _build_and_commit_initial_corrected_cache(
+    container: Path,
+    slide: Path,
+    selection: PlaneSelection,
+    *,
+    tile: int | None,
+    kind: str,
+    on_progress: Callable[[float], None] | None,
+    on_status: Callable[[str], None] | None,
+    hooks: _FacadeHooks,
+    validate_fn: Callable[[Path], None],
+    refuse_if_newer_fn: Callable[[], None],
+) -> None:
+    import tempfile
+
+    from . import bffree_model
+    from .cache import commit_container, quarantine, quick_fingerprint, sweep_stale_builds
+    from .h_correction import (
+        UnsupportedCorrection,
+        _close_maps,
+        _inspect_bffree_initial_metadata,
+        _prepare_initial_bffree_raw32,
+        _source_stamp,
+    )
+    from .h_persistence import build_initial_corrected_single_file
+
+    if kind != "auto" or not hooks.convert_is_default:
+        _build_and_commit_cache(
+            container,
+            slide,
+            selection,
+            tile=tile,
+            kind=kind,
+            on_progress=on_progress,
+            hooks=hooks,
+            validate_fn=validate_fn,
+            refuse_if_newer_fn=refuse_if_newer_fn,
+        )
+        return
+
+    sweep_stale_builds(container.parent, owned_families=(container.name,))
+    resolved_tile = tile if tile is not None else hooks.auto_tile(container)
+    before_fp = quick_fingerprint(slide)
+    before_stamp = _source_stamp(slide)
+
+    def _verify_stamp() -> None:
+        try:
+            current_stamp = _source_stamp(slide)
+        except UnsupportedCorrection as exc:
+            raise RuntimeError(
+                f"{slide.name} changed while building its cache "
+                "(still copying, or being written by the scanner?) — "
+                "try again once the file is settled"
+            ) from exc
+        if current_stamp != before_stamp:
+            raise RuntimeError(
+                f"{slide.name} changed while building its cache "
+                "(still copying, or being written by the scanner?) — "
+                "try again once the file is settled"
+            )
+
+    def _check_source() -> None:
+        _verify_stamp()
+        _check_build_source(slide, before_fp)
+
+    try:
+        meta = _inspect_bffree_initial_metadata(
+            slide, selection=selection, tile=resolved_tile
+        )
+    except UnsupportedCorrection:
+        _check_source()
+        if on_status is not None:
+            on_status("No valid shading pattern found; building regular pyramid …")
+        _build_and_commit_cache(
+            container,
+            slide,
+            selection,
+            tile=tile,
+            kind=kind,
+            on_progress=on_progress,
+            hooks=hooks,
+            validate_fn=validate_fn,
+            refuse_if_newer_fn=refuse_if_newer_fn,
+        )
+        return
+
+    fallback_to_regular = False
+    model = None
+    model_record = None
+    raw32 = None
+    temporary = tempfile.TemporaryDirectory(prefix="nd2wsi-h-")
+    try:
+        temp_dir = Path(temporary.name)
+        try:
+            if shutil.disk_usage(temp_dir).free < meta["workspace_bytes"] + 256 * 1024**2:
+                raise UnsupportedCorrection(
+                    "There is insufficient temporary space for Shading Correction"
+                )
+            if on_status is not None:
+                on_status("Analyzing shading pattern …")
+            raw32_progress = (
+                (lambda f: on_progress(0.35 * min(1.0, max(0.0, f))))
+                if on_progress is not None
+                else None
+            )
+            raw32 = _prepare_initial_bffree_raw32(
+                slide,
+                selection,
+                meta,
+                temp_dir,
+                before_stamp,
+                on_progress=raw32_progress,
+            )
+            _check_source()
+            fit_meta = {
+                "sizes": {"Y": meta["h"], "X": meta["w"]},
+                "channel_names": meta["channel_names"],
+                "channel_mapping": meta["channel_mapping"],
+            }
+            fit_progress = (
+                (lambda f: on_progress(0.35 + 0.10 * min(1.0, max(0.0, f))))
+                if on_progress is not None
+                else (lambda _fraction: None)
+            )
+            model, model_record = bffree_model.fit(
+                raw32,
+                fit_meta,
+                temp_dir / "model.npz",
+                check=_verify_stamp,
+                progress=fit_progress,
+            )
+            _close_maps([raw32])
+            raw32 = None
+            (temp_dir / "raw32.npy").unlink(missing_ok=True)
+            _check_source()
+            if not any(model.enabled):
+                fallback_to_regular = True
+        except (bffree_model.Unsupported, UnsupportedCorrection):
+            _check_source()
+            fallback_to_regular = True
+
+        if not fallback_to_regular:
+            assert model is not None and model_record is not None
+            if on_status is not None:
+                on_status("Building shadow-corrected pyramid …")
+            staging_db = container.with_name(f"{container.name}.building-{uuid.uuid4().hex}")
+            container.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                build_initial_corrected_single_file(
+                    slide,
+                    slide.resolve(),
+                    staging_db,
+                    container,
+                    selection,
+                    before_fp=before_fp,
+                    tile=resolved_tile,
+                    ngff_version=NGFF_VERSION,
+                    model=model,
+                    model_record=model_record,
+                    fit_meta=fit_meta,
+                    on_progress=on_progress,
+                    percentile_windows_fn=hooks.percentile_windows,
+                    build_group_attrs_fn=hooks.build_group_attrs,
+                    validate_fn=validate_fn,
+                    check_source_fn=_verify_stamp,
+                )
+                _check_source()
+                if container.exists():
+                    refuse_if_newer_fn()
+                    quarantine(container)
+                commit_container(staging_db, container)
+            except BaseException:
+                _cleanup_staging_best_effort(staging_db)
+                raise
+            if on_progress is not None:
+                on_progress(1.0)
+            return
+    finally:
+        if raw32 is not None:
+            _close_maps([raw32])
+        if model is not None and getattr(model, "data", None) is not None:
+            try:
+                model.data.close()
+            except OSError:
+                pass
+        try:
+            temporary.cleanup()
+        except OSError:
+            pass
+
+    if on_status is not None:
+        on_status("No valid shading pattern found; building regular pyramid …")
+    fallback_progress = (
+        (lambda f: on_progress(0.45 + 0.55 * min(1.0, max(0.0, f))))
+        if on_progress is not None
+        else None
+    )
+    _build_and_commit_cache(
+        container,
+        slide,
+        selection,
+        tile=tile,
+        kind=kind,
+        on_progress=fallback_progress,
+        hooks=hooks,
+        validate_fn=validate_fn,
+        refuse_if_newer_fn=refuse_if_newer_fn,
+        overview=True,
+    )
+
+
 def ensure_cache(
     slide: str | Path,
     selection: PlaneSelection | None = None,
     on_progress: Callable[[float], None] | None = None,
     tile: int | None = None,
     kind: str = "auto",
+    on_status: Callable[[str], None] | None = None,
+    shadow_correction: bool = False,
     *,
     hooks: _FacadeHooks,
 ) -> Path:
@@ -1497,6 +1712,8 @@ def ensure_cache(
     )
     from .sdpc import is_sdpc
 
+    if type(shadow_correction) is not bool:
+        raise ValueError("shadow_correction must be a boolean")
     if tile is not None:
         tile = validate_tile_size(tile)
     slide = Path(slide).resolve()
@@ -1581,17 +1798,31 @@ def ensure_cache(
                 refuse_if_newer_fn=refuse_if_newer,
             )
             return store  # explicit cleanup, never an automatic open, removes the old tree
-        _build_and_commit_cache(
-            container,
-            slide,
-            selection,
-            tile=tile,
-            kind=kind,
-            on_progress=on_progress,
-            hooks=hooks,
-            validate_fn=validate,
-            refuse_if_newer_fn=refuse_if_newer,
-        )
+        if shadow_correction:
+            _build_and_commit_initial_corrected_cache(
+                container,
+                slide,
+                selection,
+                tile=tile,
+                kind=kind,
+                on_progress=on_progress,
+                on_status=on_status,
+                hooks=hooks,
+                validate_fn=validate,
+                refuse_if_newer_fn=refuse_if_newer,
+            )
+        else:
+            _build_and_commit_cache(
+                container,
+                slide,
+                selection,
+                tile=tile,
+                kind=kind,
+                on_progress=on_progress,
+                hooks=hooks,
+                validate_fn=validate,
+                refuse_if_newer_fn=refuse_if_newer,
+            )
     return store
 
 

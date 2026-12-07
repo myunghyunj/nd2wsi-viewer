@@ -20,8 +20,12 @@ import tempfile
 import uuid
 import zipfile
 from collections import deque
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
 
 import numpy as np
 
@@ -36,10 +40,12 @@ from .cache import (
     SINGLE_FILE_FORMAT,
     STORE_NAME,
     CacheLock,
+    build_manifest,
     commit_container,
     fingerprints_match,
     quick_fingerprint,
     read_manifest,
+    remove_staging_artifact,
     write_manifest,
 )
 from .platform_io import filesystem_path
@@ -569,4 +575,308 @@ def prepare_revoke(state, event, progress):
         return replacement
     except BaseException:
         replacement.close()
+        raise
+
+
+def _read_prev_level_window(
+    prev_chunked: Any,
+    ci: int,
+    sy0: int,
+    sy1: int,
+    sx0: int,
+    sx1: int,
+    pt: int,
+) -> np.ndarray:
+    """Assemble a bounded float32 window from chunks of level k - 1."""
+    raw = np.zeros((sy1 - sy0, sx1 - sx0), dtype=np.float32)
+    for cy in range(sy0 // pt, -(-sy1 // pt)):
+        for cx in range(sx0 // pt, -(-sx1 // pt)):
+            chunk = prev_chunked.read_or_none((ci, cy, cx))
+            if chunk is None:
+                continue
+            oy0, oy1 = max(sy0, cy * pt), min(sy1, (cy + 1) * pt)
+            ox0, ox1 = max(sx0, cx * pt), min(sx1, (cx + 1) * pt)
+            raw[oy0 - sy0 : oy1 - sy0, ox0 - sx0 : ox1 - sx0] = chunk[
+                0, oy0 - cy * pt : oy1 - cy * pt, ox0 - cx * pt : ox1 - cx * pt
+            ]
+    return raw
+
+
+def build_initial_corrected_single_file(
+    slide: Path,
+    src_resolved: Path,
+    staging_db: Path,
+    final_target: Path,
+    selection: Any,
+    *,
+    before_fp: dict[str, Any],
+    tile: int,
+    ngff_version: str,
+    model: Any,
+    model_record: dict[str, Any],
+    fit_meta: dict[str, Any],
+    on_progress: Callable[[float], None] | None,
+    percentile_windows_fn: Callable[..., list[dict[str, float]]],
+    build_group_attrs_fn: Callable[..., dict[str, Any]],
+    validate_fn: Callable[[Path], None],
+    check_source_fn: Callable[[], None],
+) -> None:
+    """Build and finalize a single-pass nd2wsi-cache/5 corrected overview container."""
+    import nd2
+
+    from .metal import reduce2x_or_cpu
+    from .reader import level_shapes, open_plane, plane_view
+    from .storage.single_file_writer import (
+        _SingleFileStagingBackend,
+        verify_and_finalize_single_file,
+    )
+
+    model.validate()
+    enabled_indices = [int(c) for c, enabled in zip(model.indices, model.enabled) if enabled]
+    if not enabled_indices:
+        raise ValueError("No enabled correction channel is available")
+    enabled_set = set(enabled_indices)
+
+    model_payload = Path(filesystem_path(model.path)).read_bytes()
+    model_schema = getattr(model, "model_schema", "")
+    consensus = model_schema in SUPPORTED_SCHEMAS
+    native_contract = (
+        contract_for_schema(model_schema)["native_contract"]
+        if consensus
+        else LEGACY_BFFREE_NATIVE_CONTRACT
+    )
+    if consensus:
+        _consensus_fit_binding(model, model_record)
+    config_payload = _json_bytes(model_record["config"])
+    revision = uuid.uuid4().hex
+    original_cache_generation = uuid.uuid4().hex
+
+    backend = _SingleFileStagingBackend(format_version=CORRECTED_FORMAT_VERSION)
+    group = backend.create_group(staging_db)
+    guard = SimpleNamespace(check=check_source_fn)
+    try:
+        with ExitStack() as stack:
+            reader = stack.enter_context(nd2.ND2File(str(slide)))
+            src = open_plane(reader, selection, tile=tile * 2)
+            view, _ = plane_view(reader, selection)
+            native_dtype = np.dtype(src.dtype)
+            if native_dtype not in (np.dtype("uint8"), np.dtype("uint16")):
+                raise ValueError("Correction requires original uint8/uint16 ND2 pixels")
+            channels, height, width = src.shape
+            if tuple(view.shape) != (channels, height, width):
+                raise ValueError("Native ND2 view shape disagrees with plane metadata")
+            shapes = level_shapes(height, width, tile)
+            if len(shapes) < 2:
+                raise ValueError(
+                    f"{slide.name} fits one tile; an overview would be empty"
+                )
+
+            source_labels = [ch.name for ch in src.channels]
+            if source_labels != list(fit_meta["channel_names"]):
+                raise ValueError("ND2 channel metadata changed before pyramid build")
+            source_mapping = _bffree_source_binding(model, source_labels, src.shape)
+            manifest_selection = {**selection.describe(), "z_resolved": src.selection.get("z")}
+
+            provenance = {
+                "schema": SCHEMA,
+                "correction_id": revision,
+                "method": "bffree",
+                "source": before_fp,
+                "selection": manifest_selection,
+                "original_cache_generation": original_cache_generation,
+                "config": json.loads(config_payload),
+                "config_sha256": _sha(config_payload),
+                "fit": model_record,
+                "source_channel_names": source_labels,
+                "source_channel_mapping": source_mapping,
+                "source_shape_cyx": [channels, height, width],
+                "model_schema": model_schema,
+                "experimental": not consensus,
+                "native_coordinate_contract": native_contract,
+            }
+            provenance_payload = _json_bytes(provenance)
+            correction = {
+                "schema": SCHEMA,
+                "applied": True,
+                "correction_id": revision,
+                "method": "bffree",
+                "experimental": not consensus,
+                "model_key": MODEL_KEY,
+                "model_sha256": _sha(model_payload),
+                "provenance_key": PROVENANCE_KEY,
+                "provenance_sha256": _sha(provenance_payload),
+                "channel_indices": enabled_indices,
+                "raw_dtype": str(native_dtype),
+                "raw_kind": "overview",
+                "native_coordinate_contract": native_contract,
+                "model_schema": model_schema,
+            }
+
+            arrays = {
+                str(lv): backend.create_array(
+                    group,
+                    str(lv),
+                    (channels, shapes[lv][0], shapes[lv][1]),
+                    np.dtype("float32"),
+                    tile,
+                )
+                for lv in range(1, len(shapes))
+            }
+            total_pixels = max(
+                1, channels * sum(shapes[lv][0] * shapes[lv][1] for lv in range(1, len(shapes)))
+            )
+            completed_pixels = 0
+
+            def _record_done(count: int) -> None:
+                nonlocal completed_pixels
+                completed_pixels += count
+                if on_progress is not None:
+                    on_progress(0.45 + 0.45 * min(1.0, completed_pixels / total_pixels))
+
+            for lv in range(1, len(shapes)):
+                key = str(lv)
+                target = backend.chunk_array(arrays[key])
+                height_k, width_k = shapes[lv]
+                tiles = (
+                    (ci, y, min(y + tile, height_k), x, min(x + tile, width_k))
+                    for ci in range(channels)
+                    for y in range(0, height_k, tile)
+                    for x in range(0, width_k, tile)
+                )
+                if lv == 1:
+                    def _build_l1(
+                        ci: int,
+                        y: int,
+                        y1: int,
+                        x: int,
+                        x1: int,
+                        target: Any = target,
+                    ) -> int:
+                        check_source_fn()
+                        raw = np.array(view[ci, y * 2 : y1 * 2, x * 2 : x1 * 2], copy=True)
+                        if ci in enabled_set:
+                            block = _reduce2(
+                                model.correct(ci, raw, y * 2, x * 2), y1 - y, x1 - x
+                            )
+                        else:
+                            block = reduce2x_or_cpu(raw, native_dtype).astype(np.float32)
+                        if not np.isfinite(block).all():
+                            raise ValueError("Nonfinite values in the corrected pyramid")
+                        target.write((ci, y // tile, x // tile), block[None])
+                        return (y1 - y) * (x1 - x)
+
+                    _build_tiles(guard, _build_l1, tiles, _record_done, _apply_workers(tile))
+                    group.flush()
+                    check_source_fn()
+                else:
+                    prev_handle = arrays[str(lv - 1)]
+                    prev_chunked = backend.chunk_array(prev_handle)
+                    _, ph, pw = prev_handle.shape
+                    _, pt, _ = prev_chunked.chunk_shape
+
+                    def _build_lk(
+                        ci: int,
+                        y: int,
+                        y1: int,
+                        x: int,
+                        x1: int,
+                        target: Any = target,
+                        prev_chunked: Any = prev_chunked,
+                        ph: int = ph,
+                        pw: int = pw,
+                        pt: int = pt,
+                    ) -> int:
+                        check_source_fn()
+                        sy0, sy1 = 2 * y, min(2 * y1, ph)
+                        sx0, sx1 = 2 * x, min(2 * x1, pw)
+                        raw = _read_prev_level_window(prev_chunked, ci, sy0, sy1, sx0, sx1, pt)
+                        block = _reduce2(raw, y1 - y, x1 - x)
+                        if not np.isfinite(block).all():
+                            raise ValueError("Nonfinite values in the corrected pyramid")
+                        target.write((ci, y // tile, x // tile), block[None])
+                        return (y1 - y) * (x1 - x)
+
+                    _build_tiles(guard, _build_lk, tiles, _record_done, 1)
+                    group.flush()
+
+            level_paths = [str(lv) for lv in range(1, len(shapes))]
+            windows = percentile_windows_fn(group, level_paths, src)
+            attrs = build_group_attrs_fn(
+                src,
+                shapes[1:],
+                tile,
+                windows,
+                start_level=1,
+                ngff_version=ngff_version,
+            )
+            meta = attrs["nd2wsi"]
+            meta["storage"] = backend.descriptor(ngff_version=ngff_version)
+            meta["source_fingerprint"] = before_fp
+            meta["kind"] = "overview"
+            meta["overview_of"] = {
+                "channels": channels,
+                "height": height,
+                "width": width,
+            }
+            meta["dtype"] = str(native_dtype)
+            meta["display_dtype"] = "float32"
+            meta["h_correction"] = correction
+            meta["notes"] = list(meta.get("notes") or []) + [
+                "overview store: full resolution is read from the source file"
+            ]
+            for multiscale in attrs.get("multiscales", []):
+                multiscale["datasets"] = [
+                    ds for ds in multiscale.get("datasets", []) if str(ds.get("path")) != "0"
+                ]
+            group.attrs.update(attrs)
+
+        # Write model & provenance metadata BEFORE verify_and_finalize_single_file
+        # so group.snapshot_expected_entries() accounts for both entries.
+        group.write_meta(MODEL_KEY, model_payload)
+        group.write_meta(PROVENANCE_KEY, provenance_payload)
+
+        manifest = build_manifest(
+            final_target,
+            src_resolved,
+            before_fp,
+            selection.describe(),
+            meta.get("selection", {}).get("z"),
+            meta["tile"],
+            (channels, height, width),
+            meta["dtype"],
+            kind="overview",
+            storage=meta.get("storage"),
+            origin=None,
+            single_file=True,
+            complete=False,
+        )
+        manifest["format"] = CORRECTED_SINGLE_FILE_FORMAT
+        manifest["h_correction"] = correction
+        manifest["storage"]["container"] = f"nd2svs-sqlite/{CORRECTED_FORMAT_VERSION}"
+
+        def validate_corrected_fn(candidate: Path) -> None:
+            validate_fn(candidate)
+            verified = load_model(candidate, manifest)
+            verified.data.close()
+
+        verify_progress = (
+            (lambda fraction: on_progress(0.90 + 0.09 * min(1.0, max(0.0, fraction))))
+            if on_progress is not None
+            else None
+        )
+        verify_and_finalize_single_file(
+            group,
+            staging_path=staging_db,
+            source=src_resolved,
+            before_fp=before_fp,
+            manifest=manifest,
+            validate_fn=validate_corrected_fn,
+            on_verify_progress=verify_progress,
+        )
+    except BaseException:
+        group.close_handles(suppress_errors=True)
+        try:
+            remove_staging_artifact(staging_db)
+        except (OSError, RuntimeError, ValueError):
+            pass
         raise

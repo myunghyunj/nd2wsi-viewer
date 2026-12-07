@@ -1257,6 +1257,7 @@ class SlideRegistry:
         on_progress=None,
         *,
         series: int | None = None,
+        shadow_correction: bool = False,
     ) -> str:
         """A slide file (converted on first open) or an existing store."""
         from .cache import SINGLE_FILE_SUFFIX
@@ -1273,6 +1274,9 @@ class SlideRegistry:
         is_stack_fn = _resolve_server_hook(
             "_series_item_is_stack", _series_item_is_stack, _ORIG_SERIES_ITEM_IS_STACK
         )
+
+        if type(shadow_correction) is not bool:
+            raise ValueError("shadow_correction must be a boolean")
 
         if series is not None:
             if isinstance(series, bool) or not isinstance(series, int):
@@ -1370,11 +1374,27 @@ class SlideRegistry:
                         "Agent windows cannot build or repair a shared cache; open an existing cache instead"
                     )
             else:
-                store = (
-                    ensure_cache(path, selection=sel_opt, on_progress=on_progress)
-                    if sel_opt is not None
-                    else ensure_cache(path, on_progress=on_progress)
-                )
+                if shadow_correction:
+                    store = (
+                        ensure_cache(
+                            path,
+                            selection=sel_opt,
+                            on_progress=on_progress,
+                            shadow_correction=True,
+                        )
+                        if sel_opt is not None
+                        else ensure_cache(
+                            path,
+                            on_progress=on_progress,
+                            shadow_correction=True,
+                        )
+                    )
+                else:
+                    store = (
+                        ensure_cache(path, selection=sel_opt, on_progress=on_progress)
+                        if sel_opt is not None
+                        else ensure_cache(path, on_progress=on_progress)
+                    )
         elif path.is_dir():  # a user-supplied *.ome.zarr store
             sid = self.add_store(path)
             self._record_opened_recent(sid, path)
