@@ -409,14 +409,22 @@ function activateShadingCorrection() {
   if (action !== "cancel") {
     if (shadingConfirmation && shadingConfirmationMatches()) return true;
     closeShadingConfirmation(false);
+    const defaultAlg =
+      status.default_algorithm ||
+      window.Nd2ShadingCorrection.DEFAULT_ALGORITHM ||
+      "qhd_2d_affine";
+    const doc = typeof document !== "undefined" ? document : null;
+    const hasPicker = Boolean(
+      doc &&
+      typeof doc.createElement === "function" &&
+      typeof $("shading-algorithm-picker")?.append === "function"
+    );
     shadingConfirmation = { sid, shellToken: shadingTokens.get(sid),
       paneInstanceId: status.paneInstanceId, contextKey: status.contextKey,
-      generation: status.generation, state: status.state, action,
-      ...(action === "start" ? { method: "bffree" } : {}) };
-    const revoke = action === "revoke";
-    $("shading-confirm").classList.toggle("revoke", revoke);
-    $("shading-confirm-title").textContent = revoke ? "Revoke Shading Correction?" : "Shading Correction";
-    $("shading-confirm-continue").textContent = revoke ? "Revoke" : "Continue";
+      generation: status.generation, state: status.state, baseAction: action, action,
+      ...(action === "start"
+        ? { method: "bffree", ...(hasPicker ? { algorithm: defaultAlg } : {}) }
+        : {}) };
     refreshShadingConfirmation();
     $("shading-confirm").showModal();
     $("shading-confirm-cancel").focus({ preventScroll: true });
@@ -431,20 +439,68 @@ function refreshShadingConfirmation() {
   const pending = shadingConfirmation;
   if (!pending) return;
   const revoke = pending.action === "revoke", status = shadingStates.get(pending.sid);
+  const switching =
+    pending.baseAction === "revoke" &&
+    pending.action === "start" &&
+    pending.replace_existing === true;
+  $("shading-confirm").classList.toggle("revoke", revoke);
+  $("shading-confirm-title").textContent = revoke
+    ? "Revoke Shading Correction?"
+    : switching
+      ? "Switch Shading Correction Algorithm"
+      : "Shading Correction";
+  $("shading-confirm-continue").textContent = revoke
+    ? "Revoke"
+    : switching
+      ? "Switch Algorithm"
+      : "Continue";
   $("shading-confirm-persistence").textContent = revoke
     ? "Rebuild the original pyramid from the source ND2."
-    : "Applying correction rebuilds and saves this slide's display pyramid. Original measurements stay unchanged.";
+    : switching
+      ? "Directly rebuilds and saves this slide's display pyramid with the selected algorithm from original ND2 pixels. Original measurements stay unchanged."
+      : "Applying correction rebuilds and saves this slide's display pyramid. Original measurements stay unchanged.";
   $("shading-confirm-estimate").textContent = window.Nd2ShadingCorrection.estimateLabel(status.estimated_seconds);
   $("shading-confirm-continue").disabled = !revoke &&
     !window.Nd2ShadingCorrection.methodSupport(status).supported;
+  const doc = typeof document !== "undefined" ? document : null;
+  if (typeof window.Nd2ShadingCorrection.renderAlgorithmPicker === "function") {
+    const selectedValue = revoke
+      ? "__revoke__"
+      : (pending.algorithm ||
+         status.default_algorithm ||
+         window.Nd2ShadingCorrection.DEFAULT_ALGORITHM ||
+         "qhd_2d_affine");
+    window.Nd2ShadingCorrection.renderAlgorithmPicker($("shading-algorithm-picker"), doc, {
+      status,
+      selectedValue,
+      allowRevokeOption: pending.baseAction === "revoke",
+      onSelect: (chosenId) => {
+        if (shadingConfirmation !== pending) return;
+        if (chosenId === "__revoke__") {
+          pending.action = "revoke";
+          delete pending.method;
+          delete pending.algorithm;
+          delete pending.replace_existing;
+        } else {
+          pending.action = "start";
+          pending.method = "bffree";
+          pending.algorithm = chosenId;
+          if (pending.baseAction === "revoke") pending.replace_existing = true;
+          else delete pending.replace_existing;
+        }
+        refreshShadingConfirmation();
+      },
+    });
+  }
 }
 
 function shadingConfirmationMatches() {
   const pending = shadingConfirmation;
   if (!pending || pending.sid !== active || !readyFrames.has(active) || quitPreparation) return false;
   const status = shadingStates.get(active);
+  const expectedBase = pending.baseAction || pending.action;
   return !!status && !status.blocked && status.state === pending.state &&
-    window.Nd2ShadingCorrection.nextAction(status) === pending.action &&
+    window.Nd2ShadingCorrection.nextAction(status) === expectedBase &&
     status.paneInstanceId === pending.paneInstanceId && status.contextKey === pending.contextKey &&
     status.generation === pending.generation && shadingTokens.get(active) === pending.shellToken &&
     !window.Nd2ShadingCorrection.describe(status).disabled;
@@ -466,8 +522,14 @@ function continueShadingConfirmation() {
     refreshShadingConfirmation();
     return false;
   }
-  const selection = pending.action === "start" ? { method: "bffree" } : {};
-  const { method, ...captured } = pending;
+  const selection = pending.action === "start"
+    ? {
+        method: "bffree",
+        ...(typeof pending.algorithm === "string" && pending.algorithm ? { algorithm: pending.algorithm } : {}),
+        ...(pending.replace_existing === true ? { replace_existing: true } : {}),
+      }
+    : {};
+  const { method, baseAction, algorithm, replace_existing, ...captured } = pending;
   closeShadingConfirmation();
   return postToSlide(pending.sid, { nd2wsi: "shading-command", version: VIEWPORT_PROTOCOL_VERSION,
     ...captured, ...selection, confirmed: true, commandSeq: ++shadingCommandSeq });
@@ -890,10 +952,13 @@ function openMany(paths) {
   if (!list.length) return Promise.resolve();
   return (async () => {
     if (quitTornDown && window.pywebview?.api?.open_paths) {
-      const { choices } = await resolveShellInitialShading(list, true);
+      const { choices, algorithms } = await resolveShellInitialShading(list, true);
       const hasTrue = Object.values(choices).some(Boolean);
+      const hasAlgs = algorithms && Object.keys(algorithms).length > 0;
       const openPromise = hasTrue
-        ? window.pywebview.api.open_paths(list, choices)
+        ? (hasAlgs
+            ? window.pywebview.api.open_paths(list, choices, algorithms)
+            : window.pywebview.api.open_paths(list, choices))
         : window.pywebview.api.open_paths(list);
       return openPromise
         .then(async (url) => {
@@ -909,9 +974,9 @@ function openMany(paths) {
         })
         .catch((error) => showError(`Open failed: ${error.message || error}`));
     }
-    const { perItem } = await resolveShellInitialShading(list, false);
+    const { perItem, perItemAlgorithms } = await resolveShellInitialShading(list, false);
     for (let i = 0; i < list.length; i++) {
-      await openPath(list[i], perItem[i] === true);
+      await openPath(list[i], perItem[i] === true, perItemAlgorithms?.[i] || null);
     }
   })();
 }
@@ -924,7 +989,7 @@ function finishBusyEntry(entry) {
   busyTimer = busyTab ? busyTab.timer : null;
 }
 
-function openPath(path, shadowCorrection = false) {
+function openPath(path, shadowCorrection = false, shadingAlgorithm = null) {
   const job = Math.random().toString(36).slice(2, 10);
   const name = String(path).split(/[\\/]/).pop();
   const entry = { name: `Opening ${name}…`, job, pct: null, timer: null };
@@ -948,7 +1013,14 @@ function openPath(path, shadowCorrection = false) {
   busyTimer = entry.timer;
 
   const payload = shadowCorrection === true
-    ? { path, shadow_correction: true, job }
+    ? {
+        path,
+        shadow_correction: true,
+        ...(typeof shadingAlgorithm === "string" && shadingAlgorithm
+          ? { shading_algorithm: shadingAlgorithm }
+          : {}),
+        job,
+      }
     : { path, job };
 
   return fetch("api/open", {
@@ -977,10 +1049,10 @@ function openPath(path, shadowCorrection = false) {
 
 async function resolveShellInitialShading(paths, useBridge) {
   const list = Array.isArray(paths) ? paths.filter((p) => typeof p === "string" && p.length > 0) : [];
-  if (!list.length) return { paths: [], items: [], choices: {}, perItem: [] };
+  if (!list.length) return { paths: [], items: [], choices: {}, algorithms: {}, perItem: [], perItemAlgorithms: [] };
   const promptApi = window.Nd2InitialShadingPrompt;
   if (!promptApi?.resolveChoices) {
-    return { paths: list, items: [], choices: {}, perItem: list.map(() => false) };
+    return { paths: list, items: [], choices: {}, algorithms: {}, perItem: list.map(() => false), perItemAlgorithms: list.map(() => null) };
   }
   let items = [];
   try {
@@ -1004,17 +1076,27 @@ async function resolveShellInitialShading(paths, useBridge) {
     items = [];
   }
   if (!items.some((item) => item && item.eligible === true)) {
-    return { paths: list, items, choices: {}, perItem: list.map(() => false) };
+    return { paths: list, items, choices: {}, algorithms: {}, perItem: list.map(() => false), perItemAlgorithms: list.map(() => null) };
   }
   const result = await promptApi.resolveChoices(items, { doc: document });
   const choices = result?.choices || {};
-  const perItem = list.map((raw, idx) => {
+  const algorithms = result?.algorithms && typeof result.algorithms === "object" ? result.algorithms : {};
+  const perItem = [];
+  const perItemAlgorithms = [];
+  for (let idx = 0; idx < list.length; idx++) {
+    const raw = list[idx];
     const item = items[idx];
-    if (!item || item.eligible !== true) return false;
+    if (!item || item.eligible !== true) {
+      perItem.push(false);
+      perItemAlgorithms.push(null);
+      continue;
+    }
     const key = promptApi.canonicalKey(item) || raw;
-    return choices[key] === true;
-  });
-  return { paths: list, items, choices, perItem };
+    const enabled = choices[key] === true;
+    perItem.push(enabled);
+    perItemAlgorithms.push(enabled && typeof algorithms[key] === "string" && algorithms[key] ? algorithms[key] : null);
+  }
+  return { paths: list, items, choices, algorithms, perItem, perItemAlgorithms };
 }
 
 let tabClosePending = false;

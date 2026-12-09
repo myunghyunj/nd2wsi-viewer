@@ -98,7 +98,7 @@ button { color:inherit; font:inherit; }
 #shading-progress-bar::-webkit-progress-value { background:var(--accent); border-radius:3px; transition:width .2s; }
 #shading-progress-bar::-moz-progress-bar { background:var(--accent); border-radius:3px; }
 #shading-eta { color:var(--label-2); font-size:11px; }
-#shading-confirm { width:min(360px,calc(100vw - 32px)); padding:20px; border:1px solid var(--hairline); border-radius:14px; background: var(--material-popover); color:var(--label); box-shadow: var(--material-popover-shadow);
+#shading-confirm { width:min(440px,calc(100vw - 32px)); padding:20px; border:1px solid var(--hairline); border-radius:14px; background: var(--material-popover); color:var(--label); box-shadow: var(--material-popover-shadow);
   -webkit-backdrop-filter: var(--material-popover-filter);
   backdrop-filter: var(--material-popover-filter);
 }
@@ -107,7 +107,7 @@ button { color:inherit; font:inherit; }
 #shading-confirm p { margin:0 0 10px; font-size:13px; line-height:1.5; }
 #shading-confirm-estimate { color:var(--label-2); }
 #shading-confirm-persistence { color:var(--label-2); }
-.shading-confirm-actions { display:flex; justify-content:flex-end; gap:9px; margin-top:20px; }
+.shading-confirm-actions { display:flex; justify-content:flex-end; gap:9px; margin-top:16px; }
 .shading-confirm-actions button { min-width:84px; padding:7px 13px; border:0; border-radius:7px; color:#fff; font-size:12px; font-weight:550; }
 #shading-confirm-continue { background:#248a3d; }
 #shading-confirm-cancel { background:#d72c30; }

@@ -1487,6 +1487,7 @@ def _build_and_commit_initial_corrected_cache(
     hooks: _FacadeHooks,
     validate_fn: Callable[[Path], None],
     refuse_if_newer_fn: Callable[[], None],
+    shading_algorithm: str | None = None,
 ) -> None:
     import tempfile
 
@@ -1599,12 +1600,17 @@ def _build_and_commit_initial_corrected_cache(
                 if on_progress is not None
                 else (lambda _fraction: None)
             )
+            fit_kwargs: dict[str, Any] = {
+                "check": _verify_stamp,
+                "progress": fit_progress,
+            }
+            if shading_algorithm is not None:
+                fit_kwargs["algorithm"] = shading_algorithm
             model, model_record = bffree_model.fit(
                 raw32,
                 fit_meta,
                 temp_dir / "model.npz",
-                check=_verify_stamp,
-                progress=fit_progress,
+                **fit_kwargs,
             )
             _close_maps([raw32])
             raw32 = None
@@ -1694,6 +1700,7 @@ def ensure_cache(
     kind: str = "auto",
     on_status: Callable[[str], None] | None = None,
     shadow_correction: bool = False,
+    shading_algorithm: str | None = None,
     *,
     hooks: _FacadeHooks,
 ) -> Path:
@@ -1714,6 +1721,11 @@ def ensure_cache(
 
     if type(shadow_correction) is not bool:
         raise ValueError("shadow_correction must be a boolean")
+    if shading_algorithm is not None:
+        from .bffree_serialization import VALID_BFFREE_ALGORITHMS
+
+        if not isinstance(shading_algorithm, str) or shading_algorithm not in VALID_BFFREE_ALGORITHMS:
+            raise ValueError("Unknown BF-free Shading Correction algorithm")
     if tile is not None:
         tile = validate_tile_size(tile)
     slide = Path(slide).resolve()
@@ -1810,6 +1822,7 @@ def ensure_cache(
                 hooks=hooks,
                 validate_fn=validate,
                 refuse_if_newer_fn=refuse_if_newer,
+                shading_algorithm=shading_algorithm,
             )
         else:
             _build_and_commit_cache(

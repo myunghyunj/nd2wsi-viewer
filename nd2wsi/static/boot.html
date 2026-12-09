@@ -96,9 +96,17 @@
   }
   function begin(){ pollGen += 1; clearInterval(polling); busy = true; polling = setInterval(poll, 400); }
   function end(msg){ pollGen += 1; clearInterval(polling); polling = null; busy = false; setStatus(msg || ''); bar.style.display='none'; document.getElementById('pct').textContent=''; }
-  function callOpenPaths(paths, shadowChoices){
-    if (shadowChoices && Object.keys(shadowChoices).length > 0) {
-      return pywebview.api.open_paths(paths, shadowChoices);
+  function callOpenPaths(paths, shadowSpec){
+    const choices = shadowSpec?.choices || shadowSpec;
+    const algs = shadowSpec?.algorithms || null;
+    if (choices && typeof choices === 'object' && Object.keys(choices).length > 0 && !('choices' in (shadowSpec || {}))) {
+      return pywebview.api.open_paths(paths, choices);
+    }
+    if (choices && typeof choices === 'object' && Object.keys(choices).length > 0) {
+      if (algs && typeof algs === 'object' && Object.keys(algs).length > 0) {
+        return pywebview.api.open_paths(paths, choices, algs);
+      }
+      return pywebview.api.open_paths(paths, choices);
     }
     return pywebview.api.open_paths(paths);
   }
@@ -124,6 +132,14 @@
       if (!entries.some(([, v]) => v === true)) return null;
       const choices = {};
       for (const [k, v] of entries) choices[k] = v === true;
+      const rawAlgs = result?.algorithms;
+      if (rawAlgs && typeof rawAlgs === 'object' && Object.keys(rawAlgs).length > 0) {
+        const algorithms = {};
+        for (const [k, v] of Object.entries(rawAlgs)) {
+          if (typeof v === 'string' && v) algorithms[k] = v;
+        }
+        if (Object.keys(algorithms).length > 0) return { choices, algorithms };
+      }
       return choices;
     } catch (_) {
       return null;
@@ -241,6 +257,7 @@
     }
     if (typeof fetch === 'function') {
       let shadowCorrection = false;
+      let shadingAlgorithm = null;
       if (typeof window.Nd2InitialShadingPrompt?.resolveChoices === 'function') {
         prompting = true;
         try {
@@ -255,10 +272,13 @@
             if (items.some(it => it && it.eligible === true)) {
               const res = await window.Nd2InitialShadingPrompt.resolveChoices(items, { doc: document });
               shadowCorrection = Object.values(res?.choices || {}).some(v => v === true);
+              const algVals = Object.values(res?.algorithms || {}).filter(v => typeof v === 'string' && v);
+              if (shadowCorrection && algVals.length > 0) shadingAlgorithm = algVals[0];
             }
           }
         } catch (_) {
           shadowCorrection = false;
+          shadingAlgorithm = null;
         } finally {
           prompting = false;
         }
@@ -266,7 +286,9 @@
       if (busy) return;
       busy = true;
       setStatus('opening ' + (String(path).split(/[\\/]/).pop() || path) + ' …');
-      const payload = shadowCorrection ? { path, shadow_correction: true } : { path };
+      const payload = shadowCorrection
+        ? (shadingAlgorithm ? { path, shadow_correction: true, shading_algorithm: shadingAlgorithm } : { path, shadow_correction: true })
+        : { path };
       fetch(bootApiUrl('/api/open'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },

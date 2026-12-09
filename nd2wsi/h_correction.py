@@ -18,6 +18,14 @@ from typing import Any
 
 import numpy as np
 
+from .bffree_serialization import (
+    DEFAULT_CANDIDATE_ALGORITHM,
+    VALID_BFFREE_ALGORITHMS,
+    algorithm_for_schema,
+    catalog_for_ui,
+    contract_for_schema,
+)
+
 _ALIASES = {
     "FITC": "FITC",
     "CY3": "CY3",
@@ -590,14 +598,26 @@ def _committed_status(state) -> dict:
     correction = state.manifest.get("h_correction") or {}
     indices = correction.get("channel_indices", [])
     names = state.attrs.get("omero", {}).get("channels", [])
+    applied = bool(correction.get("applied"))
+    model_schema = correction.get("model_schema")
+    alg = algorithm_for_schema(model_schema) if applied else None
+    alg_label = None
+    if applied and model_schema:
+        try:
+            contract = contract_for_schema(model_schema)
+            alg_label = contract.get("short_label") or contract.get("display_name")
+        except KeyError:
+            alg_label = None
     committed = {
-        "applied": bool(correction.get("applied")),
+        "applied": applied,
         "correction_id": correction.get("correction_id"),
         "channels": [names[i]["label"] for i in indices if 0 <= i < len(names)],
         "generation": state.generation,
-        "model_schema": correction.get("model_schema"),
+        "model_schema": model_schema,
+        "algorithm": alg,
+        "algorithm_label": alg_label,
     }
-    if correction.get("applied"):
+    if applied:
         committed["method"] = correction.get("method", "h")
     return committed
 
@@ -614,6 +634,8 @@ def closed_status(state) -> dict:
         "state": "cancelled", "supported": False, "reason": reason, "pct": 0,
         "operation": None, "frame": None, "method": "bffree",
         "methods": {method: {"supported": False, "reason": reason} for method in ("h", "bffree")},
+        "algorithms": catalog_for_ui(),
+        "default_algorithm": DEFAULT_CANDIDATE_ALGORITHM,
     }
     status.update(_committed_status(state))
     status.update(estimated_seconds=None, elapsed_seconds=0, eta_seconds=None, can_cancel=False)
@@ -642,6 +664,8 @@ class ShadingCorrectionController:
             "state": "unsupported" if reason else "idle", "supported": not bool(reason),
             "reason": reason, "pct": 0, "operation": None, "frame": None, "method": "bffree",
             "methods": self._methods,
+            "algorithms": catalog_for_ui(),
+            "default_algorithm": DEFAULT_CANDIDATE_ALGORITHM,
         }
         self._sync_committed()
         if self._status["applied"] and not reason:
@@ -703,18 +727,41 @@ class ShadingCorrectionController:
                 if self._status["state"] not in _ACTIVE:
                     self._finished_at = time.monotonic()
 
-    def start(self, method="bffree", experimental_confirmed=False):
+    def start(
+        self,
+        method="bffree",
+        experimental_confirmed=False,
+        *,
+        algorithm: str | None = None,
+        replace_existing: bool = False,
+    ):
         if method not in ("h", "bffree"):
             raise ValueError("Unknown Shading Correction method")
         # Retain the preview keyword for callers; Consensus is the adopted default.
         if not isinstance(experimental_confirmed, bool):
             raise ValueError("Experimental confirmation must be a boolean")
-        return self._start("apply", method)
+        if not isinstance(replace_existing, bool):
+            raise ValueError("replace_existing must be a boolean")
+        if algorithm is not None:
+            if method != "bffree":
+                raise ValueError("Algorithm selection applies only to BF-free Shading Correction")
+            if not isinstance(algorithm, str) or algorithm not in VALID_BFFREE_ALGORITHMS:
+                raise ValueError("Unknown BF-free Shading Correction algorithm")
+        if algorithm is None and not replace_existing:
+            return self._start("apply", method)
+        return self._start("apply", method, algorithm=algorithm, replace_existing=replace_existing)
 
     def revoke(self):
         return self._start("revoke")
 
-    def _start(self, operation, method="h"):
+    def _start(
+        self,
+        operation,
+        method="h",
+        *,
+        algorithm: str | None = None,
+        replace_existing: bool = False,
+    ):
         self.status()  # Observe another window's committed cache first.
         with self._lock:
             if self._closed:
@@ -725,9 +772,10 @@ class ShadingCorrectionController:
                 return self.status()
             if operation == "apply" and not self._methods[method]["supported"]:
                 raise ValueError(self._methods[method]["reason"])
-            if (operation == "apply") == self._status["applied"]:
-                raise ValueError("Revoke the applied correction first" if operation == "apply"
-                                 else "There is no applied Shading Correction to revoke")
+            if operation == "revoke" and not self._status["applied"]:
+                raise ValueError("There is no applied Shading Correction to revoke")
+            if operation == "apply" and self._status["applied"] and not replace_existing:
+                raise ValueError("Revoke the applied correction first")
             self.generation = self.state.generation
             self._cancel = threading.Event()
             self._started_at, self._finished_at = time.monotonic(), None
@@ -737,8 +785,12 @@ class ShadingCorrectionController:
                 self._status["method"] = method
             self._status.pop("channel_results", None)
             self._status.pop("reason_code", None)
-            self._thread = threading.Thread(target=self._run, args=(self._cancel, operation, method),
-                                            daemon=True, name="h-correction")
+            self._thread = threading.Thread(
+                target=self._run,
+                args=(self._cancel, operation, method, algorithm, replace_existing),
+                daemon=True,
+                name="h-correction",
+            )
             self._thread.start()
             return self.status()
 
@@ -758,7 +810,14 @@ class ShadingCorrectionController:
             self._finished_at = time.monotonic()
             self._status.update(state="cancelled", reason="Slide closed")
 
-    def _run(self, event, operation, method="h"):
+    def _run(
+        self,
+        event,
+        operation,
+        method="h",
+        algorithm: str | None = None,
+        replace_existing: bool = False,
+    ):
         from .h_persistence import PreparationCancelled, prepare_apply, prepare_revoke
 
         temporary = model = replacement = None
@@ -816,9 +875,14 @@ class ShadingCorrectionController:
                     from .bffree_model import Unsupported, fit
                     fit_meta = {key: meta[key] for key in ("sizes", "channel_names", "channel_mapping")}
                     fit_meta["sizes"] = {axis: meta["sizes"][axis] for axis in ("Y", "X")}
+                    fit_kwargs: dict[str, Any] = {
+                        "check": check,
+                        "progress": lambda fraction: self._update(event, pct=round(40 + 15 * fraction)),
+                    }
+                    if algorithm is not None:
+                        fit_kwargs["algorithm"] = algorithm
                     try:
-                        model, result = fit(raw32, fit_meta, directory / "model.npz", check=check,
-                            progress=lambda fraction: self._update(event, pct=round(40 + 15 * fraction)))
+                        model, result = fit(raw32, fit_meta, directory / "model.npz", **fit_kwargs)
                     except Unsupported as exc:
                         raise UnsupportedCorrection(str(exc), reason_code="bffree_working_memory_limit") from exc
                 else:
@@ -831,14 +895,32 @@ class ShadingCorrectionController:
                 check_source()
                 self._update(event, channel_results=result["selected"])
                 if not any(model.enabled):
-                    self._update(event, state="unchanged", pct=100,
-                                 reason=("No supported shading correction was found"
-                                         if method == "bffree" else
-                                         "No reproducible, valid FITC/CY3/BF correction was found"))
+                    if replace_existing and self._status.get("applied"):
+                        self._sync_committed()
+                        self._update(
+                            event,
+                            state="ready",
+                            pct=100,
+                            operation=None,
+                            reason="Selected algorithm found no supported shading pattern; current correction kept",
+                        )
+                    else:
+                        self._update(event, state="unchanged", pct=100,
+                                     reason=("No supported shading correction was found"
+                                             if method == "bffree" else
+                                             "No reproducible, valid FITC/CY3/BF correction was found"))
                     return
                 self._update(event, state="preparing_display", pct=55)
-                replacement = prepare_apply(self.state, model, result, event,
-                    lambda fraction: self._update(event, pct=round(55 + 40 * fraction)))
+
+                def apply_progress(fraction: float) -> None:
+                    self._update(event, pct=round(55 + 40 * fraction))
+
+                if replace_existing:
+                    replacement = prepare_apply(
+                        self.state, model, result, event, apply_progress, allow_replace=True
+                    )
+                else:
+                    replacement = prepare_apply(self.state, model, result, event, apply_progress)
             check_source()
             with self._lock:
                 check()

@@ -18,6 +18,7 @@ import numpy as np
 
 from . import render
 from .annotation_sidecars import slide_stem
+from .bffree_serialization import slug_for_schema
 from .direct_common import _parse_cyx_index
 from .metal import reduce2x_cpu
 from .render_export import ome_pixel_type
@@ -303,12 +304,14 @@ def prepare_export(
         stem += f"_t{t_idx}_p{p_idx}_z{z_idx}"
     elif has_nonzero_series:
         stem += f"_p{sel_p}"
-    applied = frame is None and (state.manifest.get("h_correction") or {}).get("applied") is True
+    h_corr = state.manifest.get("h_correction") or {}
+    applied = frame is None and h_corr.get("applied") is True
     if applied:
         if fmt in ("nd2", "tif", "tiff"):
             root = _original_export_root(root, entry, meta["dtype"])
         elif fmt in ("png", "jpg", "jpeg", "svg"):
-            stem += "_shading-corrected"
+            slug = slug_for_schema(h_corr.get("model_schema"))
+            stem += f"_shading-corrected_{slug}" if slug else "_shading-corrected"
     filename = f"{filename_prefix}{stem}_L{level}_x{x}_y{y}_{w}x{h}"
     return RegionExport(
         root, state.attrs, level, x, y, w, h, channels, fmt, window, scale_bar,

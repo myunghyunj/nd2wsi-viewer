@@ -1,7 +1,7 @@
 /* Initial pyramidal cache Shading Correction prompt; shares popover and button tokens. */
 #initial-shading-prompt {
   box-sizing: border-box;
-  width: min(380px, calc(100vw - 32px));
+  width: min(440px, calc(100vw - 32px));
   max-width: calc(100vw - 32px);
   margin: auto;
   padding: 20px;
@@ -98,11 +98,109 @@
   line-height: 1.4;
   color: var(--label-2);
 }
+.shading-algorithm-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 10px 0;
+}
+.shading-algorithm-picker[hidden] {
+  display: none !important;
+}
+.shading-alg-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--hairline);
+  border-radius: 9px;
+  background: var(--material-inset, rgba(255, 255, 255, .04));
+  color: var(--label);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.shading-alg-option:hover:not(:disabled) {
+  background: var(--material-control, rgba(255, 255, 255, .08));
+}
+.shading-alg-option.is-selected {
+  border-color: var(--accent, #0a84ff);
+  background: rgba(10, 132, 255, .14);
+}
+.shading-alg-option.is-current {
+  opacity: .72;
+  cursor: default;
+}
+.shading-alg-option:focus-visible {
+  outline: 2px solid var(--accent, #0a84ff);
+  outline-offset: 2px;
+}
+.shading-alg-radio {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  margin-top: 2px;
+  border: 1.5px solid var(--label-3);
+  border-radius: 50%;
+  box-sizing: border-box;
+}
+.shading-alg-option.is-selected .shading-alg-radio {
+  border-color: var(--accent, #0a84ff);
+  border-width: 4px;
+}
+.shading-alg-option.is-current .shading-alg-radio {
+  border-color: #30d158;
+  background: #30d158;
+}
+.shading-alg-content {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+.shading-alg-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.shading-alg-title {
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--label);
+}
+.shading-alg-badge {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+.shading-alg-badge.recommended {
+  background: rgba(10, 132, 255, .20);
+  color: var(--accent, #0a84ff);
+}
+.shading-alg-badge.active {
+  background: rgba(48, 209, 88, .22);
+  color: #30d158;
+}
+:root.light .shading-alg-badge.active {
+  color: #1a7f37;
+}
+.shading-alg-desc {
+  font-size: 11px;
+  line-height: 1.38;
+  color: var(--label-2);
+}
 .initial-shading-prompt-actions {
   display: flex;
   justify-content: flex-end;
   gap: 8px;
-  margin-top: 18px;
+  margin-top: 16px;
 }
 .initial-shading-prompt-actions button {
   font: inherit;

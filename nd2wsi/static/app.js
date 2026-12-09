@@ -710,7 +710,12 @@ function receiveShadingCommand(message) {
       } else postShadingState();
       return;
     }
-    if (!status || window.Nd2ShadingCorrection.nextAction(status) !== message.action ||
+    const expectedAction = window.Nd2ShadingCorrection.nextAction(status);
+    const replaceExisting =
+      message.action === "start" &&
+      message.replace_existing === true &&
+      expectedAction === "revoke";
+    if (!status || (expectedAction !== message.action && !replaceExisting) ||
         status.contextKey !== message.contextKey ||
         (message.action !== "cancel" && (message.confirmed !== true ||
           status.generation !== message.generation || status.state !== message.state))) {
@@ -723,8 +728,21 @@ function receiveShadingCommand(message) {
         postShadingState();
         return;
       }
+      const hasAlgorithm = typeof message.algorithm === "string" && message.algorithm.length > 0;
+      if (hasAlgorithm && typeof window.Nd2ShadingCorrection.isValidAlgorithm === "function" &&
+          !window.Nd2ShadingCorrection.isValidAlgorithm(message.algorithm)) {
+        postShadingState();
+        return;
+      }
       state.shadingCommandSeq = message.commandSeq;
-      state.shading?.activate(message.action, message.contextKey, true, method);
+      if (hasAlgorithm || replaceExisting) {
+        const extra = {};
+        if (hasAlgorithm) extra.algorithm = message.algorithm;
+        if (replaceExisting) extra.replaceExisting = true;
+        state.shading?.activate(message.action, message.contextKey, true, method, extra);
+      } else {
+        state.shading?.activate(message.action, message.contextKey, true, method);
+      }
     } else {
       state.shadingCommandSeq = message.commandSeq;
       state.shading?.activate(message.action, message.contextKey, message.confirmed === true);

@@ -7,6 +7,32 @@
   "use strict";
 
   const DIALOG_ID = "initial-shading-prompt";
+  const PICKER_ID = "initial-shading-algorithm-picker";
+  const DEFAULT_ALGORITHM = "qhd_2d_affine";
+  const ALGORITHMS = Object.freeze([
+    Object.freeze({
+      id: "qhd_2d_affine",
+      short_label: "1 · 2D Quadrature Phase + Dark Offset",
+      description:
+        "Tracks local stage tilt/backlash and 2D tile seams with sCMOS dark-pedestal restoration, 32-px sinc deconvolution, and C2 splines.",
+      recommended: true,
+    }),
+    Object.freeze({
+      id: "basic_2d_modulated",
+      short_label: "2 · 2D Virtual-Tile BaSiC + Envelope",
+      description:
+        "Non-parametric 2D DCT flat-field and dark-field tile profile (Peng et al. BaSiC) with phase alignment and C2 spatial modulation.",
+      recommended: false,
+    }),
+    Object.freeze({
+      id: "variational_log_gsr",
+      short_label: "3 · Variational Log-GSR / VSNR",
+      description:
+        "Local primal-dual directional log-shading decomposition (Escande/Rottmayer) for irregular, aperiodic, or drifting bands.",
+      recommended: false,
+    }),
+  ]);
+  const VALID_ALGORITHM_IDS = new Set(ALGORITHMS.map((item) => item.id));
   const BODY_TEXT =
     "Generate the initial pyramidal cache with Shading Correction applied? " +
     "Original pixel measurements stay unchanged. If no valid shading pattern is detected, " +
@@ -35,6 +61,60 @@
       return "";
     }
     return "Est. time: about " + Math.max(1, Math.ceil(Number(seconds) / 60)) + " min";
+  }
+
+  function renderPicker(pickerEl, doc, selectedId, onSelect) {
+    if (!pickerEl || !doc || typeof doc.createElement !== "function" || typeof pickerEl.append !== "function") {
+      return false;
+    }
+    if (typeof pickerEl.replaceChildren === "function") pickerEl.replaceChildren();
+    else if (Array.isArray(pickerEl.children)) pickerEl.children.length = 0;
+
+    for (const alg of ALGORITHMS) {
+      const checked = alg.id === selectedId;
+      const btn = doc.createElement("button");
+      btn.type = "button";
+      btn.className = "shading-alg-option" + (checked ? " is-selected" : "");
+      if (!btn.dataset) btn.dataset = {};
+      btn.dataset.algorithm = alg.id;
+      btn.setAttribute?.("role", "radio");
+      btn.setAttribute?.("aria-checked", String(checked));
+
+      const dot = doc.createElement("span");
+      dot.className = "shading-alg-radio";
+      dot.setAttribute?.("aria-hidden", "true");
+
+      const content = doc.createElement("span");
+      content.className = "shading-alg-content";
+
+      const head = doc.createElement("span");
+      head.className = "shading-alg-head";
+
+      const title = doc.createElement("span");
+      title.className = "shading-alg-title";
+      title.textContent = alg.short_label;
+      head.append(title);
+
+      if (alg.recommended) {
+        const badge = doc.createElement("span");
+        badge.className = "shading-alg-badge recommended";
+        badge.textContent = "Recommended";
+        head.append(badge);
+      }
+
+      const desc = doc.createElement("span");
+      desc.className = "shading-alg-desc";
+      desc.textContent = alg.description;
+
+      content.append(head, desc);
+      btn.append(dot, content);
+      btn.addEventListener("click", (ev) => {
+        ev?.stopPropagation?.();
+        onSelect(alg.id);
+      });
+      pickerEl.append(btn);
+    }
+    return true;
   }
 
   function createDialogDom(doc) {
@@ -75,6 +155,12 @@
     bodyEl.id = "initial-shading-prompt-body";
     bodyEl.textContent = BODY_TEXT;
 
+    const pickerEl = doc.createElement("div");
+    pickerEl.id = PICKER_ID;
+    pickerEl.className = "shading-algorithm-picker";
+    pickerEl.setAttribute?.("role", "radiogroup");
+    pickerEl.setAttribute?.("aria-label", "Shading Correction algorithm");
+
     const estimateEl = doc.createElement("p");
     estimateEl.id = "initial-shading-prompt-estimate";
     estimateEl.hidden = true;
@@ -93,15 +179,27 @@
     yesBtn.textContent = "Yes";
 
     actions.append(noBtn, yesBtn);
-    dialog.append(head, fileEl, bodyEl, estimateEl, actions);
+    dialog.append(head, fileEl, bodyEl, pickerEl, estimateEl, actions);
     doc.body.append(dialog);
     return dialog;
   }
 
   function createPromptManager() {
     let queueTail = Promise.resolve();
+    let currentAlgorithm = DEFAULT_ALGORITHM;
     const wiredDialogs = new WeakSet();
     const states = new WeakMap();
+
+    function setAlgorithm(algId) {
+      if (typeof algId === "string" && VALID_ALGORITHM_IDS.has(algId)) {
+        currentAlgorithm = algId;
+      }
+      return currentAlgorithm;
+    }
+
+    function getSelectedAlgorithm() {
+      return currentAlgorithm;
+    }
 
     function getElements(doc) {
       if (!doc || typeof doc.getElementById !== "function") return null;
@@ -115,8 +213,9 @@
       const fileEl = byId("initial-shading-prompt-file");
       const countEl = byId("initial-shading-prompt-count");
       const estimateEl = byId("initial-shading-prompt-estimate");
+      const pickerEl = byId(PICKER_ID);
       if (!noBtn || !yesBtn || !fileEl) return null;
-      return { dialog, noBtn, yesBtn, closeBtn, fileEl, countEl, estimateEl };
+      return { dialog, noBtn, yesBtn, closeBtn, fileEl, countEl, estimateEl, pickerEl };
     }
 
     function settleDialog(dialog, choice) {
@@ -188,16 +287,27 @@
 
     function promptItem(item, options = {}) {
       const doc = options.doc || (typeof document !== "undefined" ? document : null);
+      if (typeof options.defaultAlgorithm === "string" && VALID_ALGORITHM_IDS.has(options.defaultAlgorithm)) {
+        currentAlgorithm = options.defaultAlgorithm;
+      }
       if (typeof options.ask === "function") {
         return Promise.resolve()
-          .then(() => options.ask(item, { index: options.index || 0, total: options.total || 1 }))
-          .then((ans) => ans === true, () => false);
+          .then(() => options.ask(item, { index: options.index || 0, total: options.total || 1, algorithm: currentAlgorithm }))
+          .then((ans) => {
+            if (ans && typeof ans === "object") {
+              if (typeof ans.algorithm === "string" && VALID_ALGORITHM_IDS.has(ans.algorithm)) {
+                currentAlgorithm = ans.algorithm;
+              }
+              return ans.apply === true;
+            }
+            return ans === true;
+          }, () => false);
       }
       const els = getElements(doc);
       if (!els) return Promise.resolve(false);
       ensureWired(els);
 
-      const { dialog, noBtn, fileEl, countEl, estimateEl } = els;
+      const { dialog, noBtn, fileEl, countEl, estimateEl, pickerEl } = els;
       if (states.has(dialog)) settleDialog(dialog, false);
       if (dialog.open) {
         if (typeof dialog.close === "function") dialog.close();
@@ -220,6 +330,13 @@
         const label = estimateLabel(item?.estimated_seconds);
         estimateEl.textContent = label;
         estimateEl.hidden = !label;
+      }
+      if (pickerEl) {
+        const refreshCards = (nextAlg) => {
+          setAlgorithm(nextAlg);
+          renderPicker(pickerEl, doc, currentAlgorithm, refreshCards);
+        };
+        renderPicker(pickerEl, doc, currentAlgorithm, refreshCards);
       }
 
       const previousFocus = doc.activeElement || null;
@@ -264,6 +381,8 @@
       if (!uniqueEligible.length) {
         return Promise.resolve({
           choices: {},
+          algorithms: {},
+          selectedAlgorithm: currentAlgorithm,
           ordered: list.map(() => false),
           promptedCount: 0,
         });
@@ -271,23 +390,45 @@
 
       return enqueue(async () => {
         const choices = {};
+        const algorithms = {};
         const total = uniqueEligible.length;
+        if (options.resetAlgorithm !== false) {
+          currentAlgorithm =
+            typeof options.defaultAlgorithm === "string" && VALID_ALGORITHM_IDS.has(options.defaultAlgorithm)
+              ? options.defaultAlgorithm
+              : DEFAULT_ALGORITHM;
+        }
         for (let i = 0; i < total; i++) {
           const { key, item } = uniqueEligible[i];
-          const chosen = (await promptItem(item, { ...options, index: i, total })) === true;
+          const itemOpts = i === 0 ? options : { ...options, defaultAlgorithm: undefined };
+          const chosen = (await promptItem(item, { ...itemOpts, index: i, total })) === true;
           Object.defineProperty(choices, key, {
             value: chosen,
             enumerable: true,
             writable: true,
             configurable: true,
           });
+          if (chosen) {
+            Object.defineProperty(algorithms, key, {
+              value: currentAlgorithm,
+              enumerable: true,
+              writable: true,
+              configurable: true,
+            });
+          }
         }
         const ordered = list.map((item) => {
           if (!item || item.eligible !== true) return false;
           const key = canonicalKey(item);
           return key ? choices[key] === true : false;
         });
-        return { choices, ordered, promptedCount: total };
+        return {
+          choices,
+          algorithms,
+          selectedAlgorithm: currentAlgorithm,
+          ordered,
+          promptedCount: total,
+        };
       });
     }
 
@@ -297,9 +438,14 @@
 
     return {
       DIALOG_ID,
+      PICKER_ID,
+      ALGORITHMS,
+      DEFAULT_ALGORITHM,
       canonicalKey,
       displayName,
       estimateLabel,
+      getSelectedAlgorithm,
+      setAlgorithm,
       promptItem,
       resolveChoices,
       isOpen,

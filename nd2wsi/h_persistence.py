@@ -30,8 +30,8 @@ from typing import Any
 import numpy as np
 
 from .bffree_serialization import (
+    ALL_BFFREE_SCHEMAS,
     NATIVE_CONTRACT,
-    SUPPORTED_SCHEMAS,
     contract_for_schema,
 )
 from .cache import (
@@ -98,7 +98,7 @@ def _bffree_source_binding(model, labels, shape):
         raise ValueError("Invalid BF-free target channel mapping")
     if tuple(model.native_shape_yx) != tuple(shape[-2:]):
         raise ValueError("BF-free model native geometry differs from source")
-    if model.model_schema in SUPPORTED_SCHEMAS:
+    if model.model_schema in ALL_BFFREE_SCHEMAS:
         if (any(mapping.get(name) != index for name, index in zip(model.channel_names, model.indices))
                 or any(name == "DAPI" and enabled for name, enabled in zip(model.channel_names, model.enabled))):
             raise ValueError("Consensus model channels differ from original source channels")
@@ -184,7 +184,7 @@ def load_model(container, manifest):
             stored_labels = [row.get("label") for row in stored_attrs.get("omero", {}).get("channels", [])]
             if stored_labels != labels:
                 raise ValueError("Stored BF-free source channel provenance differs")
-            if model.model_schema in SUPPORTED_SCHEMAS:
+            if model.model_schema in ALL_BFFREE_SCHEMAS:
                 if (correction.get("model_schema") != model.model_schema
                         or provenance.get("model_schema") != model.model_schema
                         or correction.get("experimental") is not False
@@ -396,20 +396,37 @@ def _pack(replacement, progress, *, storage_version=2):
     replacement.manifest = result["manifest"]
 
 
-def prepare_apply(state, model, model_record, event, progress):
+def prepare_apply(state, model, model_record, event, progress, *, allow_replace: bool = False):
     """Build all corrected reduced levels; leave publication to the controller."""
+    from .metal import reduce2x_or_cpu
+
     replacement = PreparedReplacement(state, event)
     try:
-        if replacement.prior_manifest.get("h_correction") is not None:
+        prior_h_corr = replacement.prior_manifest.get("h_correction")
+        if prior_h_corr is not None and not allow_replace:
             raise ValueError("Shading Correction is already applied; revoke before fitting again")
         # Refuse an invalid model before rebuilding a potentially large pyramid.
         model.validate()
         native = getattr(state.root, "raw_level0", state.root["0"])
-        if np.dtype(native.dtype) not in (np.dtype("uint8"), np.dtype("uint16")):
+        native_dtype = np.dtype(native.dtype)
+        if native_dtype not in (np.dtype("uint8"), np.dtype("uint16")):
             raise ValueError("Correction requires original uint8/uint16 ND2 pixels")
         indices = [int(c) for c, enabled in zip(model.indices, model.enabled) if enabled]
         if not indices:
             raise ValueError("No enabled correction channel is available")
+        indices_set = set(indices)
+        if prior_h_corr is not None:
+            raw_kind = prior_h_corr.get("raw_kind") or replacement.prior_manifest["kind"]
+            try:
+                prior_prov = json.loads(read_entry(replacement.final, PROVENANCE_KEY))
+                orig_gen = prior_prov.get("original_cache_generation") or replacement.prior_manifest["generation"]
+            except Exception:
+                orig_gen = replacement.prior_manifest["generation"]
+            revert_to_raw = set(map(int, prior_h_corr.get("channel_indices") or ())) - indices_set
+        else:
+            raw_kind = replacement.prior_manifest["kind"]
+            orig_gen = replacement.prior_manifest["generation"]
+            revert_to_raw = set()
         channels, height, width = native.shape
         model_payload = Path(filesystem_path(model.path)).read_bytes()
         method = "bffree" if getattr(model, "model_schema", "").startswith("BF_free_") else "h"
@@ -417,7 +434,7 @@ def prepare_apply(state, model, model_record, event, progress):
         source_labels = source_mapping = None
         native_contract = "H(native)-then-box-mean"
         if method == "bffree":
-            consensus = model.model_schema in SUPPORTED_SCHEMAS
+            consensus = model.model_schema in ALL_BFFREE_SCHEMAS
             source_labels = [channel["label"] for channel in state.attrs["omero"]["channels"]]
             source_mapping = _bffree_source_binding(model, source_labels, native.shape)
             native_contract = (contract_for_schema(model.model_schema)["native_contract"]
@@ -431,7 +448,7 @@ def prepare_apply(state, model, model_record, event, progress):
             "schema": SCHEMA, "correction_id": revision, "method": method,
             "source": replacement._fingerprint,
             "selection": replacement.prior_manifest["selection"],
-            "original_cache_generation": replacement.prior_manifest["generation"],
+            "original_cache_generation": orig_gen,
             "config": json.loads(config_payload), "config_sha256": _sha(config_payload),
             "fit": model_record,
         }
@@ -446,7 +463,7 @@ def prepare_apply(state, model, model_record, event, progress):
             "model_key": MODEL_KEY, "model_sha256": _sha(model_payload),
             "provenance_key": PROVENANCE_KEY, "provenance_sha256": _sha(provenance_payload),
             "channel_indices": indices, "raw_dtype": str(native.dtype),
-            "raw_kind": replacement.prior_manifest["kind"],
+            "raw_kind": raw_kind,
             "native_coordinate_contract": native_contract,
         }
         if method == "bffree":
@@ -477,17 +494,27 @@ def prepare_apply(state, model, model_record, event, progress):
             target = DEFAULT_STORAGE.chunk_array(arrays[key])
 
             def build(ci, y, y1, x, x1, key=key, target=target):
-                if ci not in indices:
+                if ci in indices_set:
+                    if key == "1":
+                        raw = _read_native(state, replacement, ci, y * 2, y1 * 2, x * 2, x1 * 2)
+                        block = _reduce2(model.correct(ci, raw, y * 2, x * 2), y1 - y, x1 - x)
+                    else:
+                        previous = arrays[str(int(key) - 1)]
+                        ph, pw = previous.shape[-2:]
+                        raw = np.asarray(previous[ci, y * 2:min(y1 * 2, ph), x * 2:min(x1 * 2, pw)])
+                        block = _reduce2(raw, y1 - y, x1 - x)
+                elif ci in revert_to_raw:
+                    if key == "1":
+                        raw = _read_native(state, replacement, ci, y * 2, y1 * 2, x * 2, x1 * 2)
+                        block = reduce2x_or_cpu(raw, native_dtype).astype(np.float32)
+                    else:
+                        previous = arrays[str(int(key) - 1)]
+                        ph, pw = previous.shape[-2:]
+                        raw = np.asarray(previous[ci, y * 2:min(y1 * 2, ph), x * 2:min(x1 * 2, pw)])
+                        block = _reduce2(raw, y1 - y, x1 - x)
+                else:
                     with state.busy:
                         block = np.asarray(state.root[key][ci, y:y1, x:x1], np.float32)
-                elif key == "1":
-                    raw = _read_native(state, replacement, ci, y * 2, y1 * 2, x * 2, x1 * 2)
-                    block = _reduce2(model.correct(ci, raw, y * 2, x * 2), y1 - y, x1 - x)
-                else:
-                    previous = arrays[str(int(key) - 1)]
-                    ph, pw = previous.shape[-2:]
-                    raw = np.asarray(previous[ci, y * 2:min(y1 * 2, ph), x * 2:min(x1 * 2, pw)])
-                    block = _reduce2(raw, y1 - y, x1 - x)
                 if not np.isfinite(block).all():
                     raise ValueError("Nonfinite values in the corrected pyramid")
                 target.write((ci, y // tile, x // tile), block[None])
@@ -639,7 +666,7 @@ def build_initial_corrected_single_file(
 
     model_payload = Path(filesystem_path(model.path)).read_bytes()
     model_schema = getattr(model, "model_schema", "")
-    consensus = model_schema in SUPPORTED_SCHEMAS
+    consensus = model_schema in ALL_BFFREE_SCHEMAS
     native_contract = (
         contract_for_schema(model_schema)["native_contract"]
         if consensus

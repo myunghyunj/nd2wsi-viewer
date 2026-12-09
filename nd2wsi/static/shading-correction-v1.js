@@ -9,6 +9,55 @@
   const working = new Set(["preparing", "fitting", "preparing_display", "rebuilding", "publishing"]);
   const terminal = new Set(["idle", "ready", "unchanged", "unsupported", "cancelled", "failed"]);
 
+  const DEFAULT_ALGORITHM = "qhd_2d_affine";
+  const ALGORITHMS = Object.freeze([
+    Object.freeze({
+      id: "qhd_2d_affine",
+      slug: "qhd-2d",
+      short_label: "1 · 2D Quadrature Phase + Dark Offset",
+      title: "1 · 2D Quadrature Phase + Dark Offset (Recommended)",
+      description:
+        "Tracks local stage tilt/backlash and 2D tile seams with sCMOS dark-pedestal restoration, 32-px sinc deconvolution, and C2 splines.",
+      recommended: true,
+    }),
+    Object.freeze({
+      id: "basic_2d_modulated",
+      slug: "basic-2d",
+      short_label: "2 · 2D Virtual-Tile BaSiC + Envelope",
+      title: "2 · 2D Virtual-Tile BaSiC + Spatial Envelope",
+      description:
+        "Non-parametric 2D DCT flat-field and dark-field tile profile (Peng et al. BaSiC) with phase alignment and C2 spatial modulation.",
+      recommended: false,
+    }),
+    Object.freeze({
+      id: "variational_log_gsr",
+      slug: "log-gsr",
+      short_label: "3 · Variational Log-GSR / VSNR",
+      title: "3 · Variational Log-GSR / Anisotropic VSNR",
+      description:
+        "Local primal-dual directional log-shading decomposition (Escande/Rottmayer) for irregular, aperiodic, or drifting bands.",
+      recommended: false,
+    }),
+  ]);
+  const VALID_ALGORITHM_IDS = new Set(["consensus", ...ALGORITHMS.map((item) => item.id)]);
+
+  function isValidAlgorithm(id) {
+    return typeof id === "string" && VALID_ALGORITHM_IDS.has(id);
+  }
+
+  function algorithmsForStatus(status) {
+    if (Array.isArray(status?.algorithms) && status.algorithms.length > 0) {
+      return status.algorithms;
+    }
+    return ALGORITHMS;
+  }
+
+  function algorithmInfo(id, status = null) {
+    if (typeof id !== "string" || !id || id === "consensus") return null;
+    const list = algorithmsForStatus(status);
+    return list.find((item) => item && item.id === id) || ALGORITHMS.find((item) => item.id === id) || null;
+  }
+
   function methodSupport(status, method = "bffree") {
     if (!["h", "bffree"].includes(method)) return { supported: false, reason: "Unknown correction method" };
     const available = status?.methods ? status.methods[method] : method === "h" ? status : null;
@@ -51,9 +100,17 @@
     };
     if (status.state === "cancelled") return { disabled: false, busy: false,
       label: "Pyramid rebuild cancelled · " + (status.applied ? "Shading Correction remains applied" : "Click to retry") };
-    return { disabled: false, busy: false, label: status.applied
-      ? "Shading Correction applied · Revoke…"
-      : "Apply Shading Correction" };
+    if (status.applied) {
+      const activeAlg = algorithmInfo(status.algorithm, status);
+      return {
+        disabled: false,
+        busy: false,
+        label: activeAlg
+          ? "Shading Correction applied (" + activeAlg.short_label + ") · Switch or Revoke…"
+          : "Shading Correction applied · Revoke…",
+      };
+    }
+    return { disabled: false, busy: false, label: "Apply Shading Correction" };
   }
 
   function progress(status) {
@@ -243,13 +300,26 @@
       if ((now?.key || null) !== (context?.key || null)) load();
       else emit();
     }
-    function activate(action, expectedKey, confirmed = false, method = "bffree") {
+    function activate(action, expectedKey, confirmed = false, method = "bffree", extra = null) {
       if (disposed || !current() || (expectedKey && expectedKey !== context.key) || options.isBlocked?.()) return Promise.resolve(false);
-      if (action !== nextAction(snapshot())) return Promise.resolve(false);
+      const opts = extra && typeof extra === "object" ? extra : null;
+      const algorithm = typeof opts?.algorithm === "string" && opts.algorithm ? opts.algorithm : null;
+      const replaceExisting = opts?.replaceExisting === true;
+      const expected = nextAction(snapshot());
+      const canReplace =
+        action === "start" &&
+        replaceExisting &&
+        expected === "revoke" &&
+        method === "bffree" &&
+        methodSupport(status, "bffree").supported;
+      if (action !== expected && !canReplace) return Promise.resolve(false);
       let selection = null;
       if (action === "start") {
         if (method !== "bffree" || !methodSupport(status).supported) return Promise.resolve(false);
+        if (algorithm !== null && !isValidAlgorithm(algorithm)) return Promise.resolve(false);
         selection = { method };
+        if (algorithm !== null) selection.algorithm = algorithm;
+        if (replaceExisting) selection.replace_existing = true;
       }
       if (action === "cancel") {
         initiatedOperation = null;
@@ -277,5 +347,111 @@
     return { load, syncContext, activate, dismissOutcome, snapshot, dispose };
   }
 
-  return { createController, nextAction, describe, progress, estimateLabel, methodSupport };
+  function renderAlgorithmPicker(container, doc, options = {}) {
+    if (!container || !doc || typeof doc.createElement !== "function" || typeof container.append !== "function") {
+      return false;
+    }
+    if (typeof container.replaceChildren === "function") container.replaceChildren();
+    else if (Array.isArray(container.children)) container.children.length = 0;
+
+    const status = options.status || null;
+    const allowRevoke = options.allowRevokeOption === true;
+    const bffreeSupported = !status || methodSupport(status, "bffree").supported;
+    const entries = [];
+    if (allowRevoke) {
+      entries.push({
+        id: "__revoke__",
+        title: "Original Pyramid (Revoke Correction)",
+        description: "Remove Shading Correction and rebuild the uncorrected display pyramid from the source ND2.",
+        badge: "",
+        badgeKind: "",
+        activeNow: false,
+      });
+    }
+    if (bffreeSupported) {
+      for (const alg of algorithmsForStatus(status)) {
+        const isCurrent = Boolean(status?.applied) && status?.algorithm === alg.id;
+        entries.push({
+          id: alg.id,
+          title: alg.short_label || alg.title,
+          description: alg.description || "",
+          badge: isCurrent ? "Active" : alg.recommended ? "Recommended" : "",
+          badgeKind: isCurrent ? "active" : alg.recommended ? "recommended" : "",
+          activeNow: isCurrent,
+        });
+      }
+    }
+    if (!entries.length || (allowRevoke && entries.length === 1)) {
+      container.hidden = true;
+      return false;
+    }
+    container.hidden = false;
+    const selectedValue = options.selectedValue;
+    for (const entry of entries) {
+      const checked = entry.id === selectedValue && !entry.activeNow;
+      const btn = doc.createElement("button");
+      btn.type = "button";
+      btn.className =
+        "shading-alg-option" +
+        (checked ? " is-selected" : "") +
+        (entry.activeNow ? " is-current" : "");
+      if (!btn.dataset) btn.dataset = {};
+      btn.dataset.algorithm = entry.id;
+      btn.setAttribute?.("role", "radio");
+      btn.setAttribute?.("aria-checked", String(checked));
+      btn.disabled = entry.activeNow;
+
+      const dot = doc.createElement("span");
+      dot.className = "shading-alg-radio";
+      dot.setAttribute?.("aria-hidden", "true");
+
+      const content = doc.createElement("span");
+      content.className = "shading-alg-content";
+
+      const head = doc.createElement("span");
+      head.className = "shading-alg-head";
+
+      const title = doc.createElement("span");
+      title.className = "shading-alg-title";
+      title.textContent = entry.title;
+      head.append(title);
+
+      if (entry.badge) {
+        const badge = doc.createElement("span");
+        badge.className = "shading-alg-badge " + entry.badgeKind;
+        badge.textContent = entry.badge;
+        head.append(badge);
+      }
+
+      const desc = doc.createElement("span");
+      desc.className = "shading-alg-desc";
+      desc.textContent = entry.description;
+
+      content.append(head, desc);
+      btn.append(dot, content);
+      if (!entry.activeNow && typeof options.onSelect === "function") {
+        btn.addEventListener("click", (ev) => {
+          ev?.stopPropagation?.();
+          options.onSelect(entry.id);
+        });
+      }
+      container.append(btn);
+    }
+    return true;
+  }
+
+  return {
+    ALGORITHMS,
+    DEFAULT_ALGORITHM,
+    algorithmsForStatus,
+    algorithmInfo,
+    isValidAlgorithm,
+    renderAlgorithmPicker,
+    createController,
+    nextAction,
+    describe,
+    progress,
+    estimateLabel,
+    methodSupport,
+  };
 });

@@ -1258,6 +1258,7 @@ class SlideRegistry:
         *,
         series: int | None = None,
         shadow_correction: bool = False,
+        shading_algorithm: str | None = None,
     ) -> str:
         """A slide file (converted on first open) or an existing store."""
         from .cache import SINGLE_FILE_SUFFIX
@@ -1277,6 +1278,11 @@ class SlideRegistry:
 
         if type(shadow_correction) is not bool:
             raise ValueError("shadow_correction must be a boolean")
+        if shading_algorithm is not None:
+            from .bffree_serialization import VALID_BFFREE_ALGORITHMS
+
+            if not isinstance(shading_algorithm, str) or shading_algorithm not in VALID_BFFREE_ALGORITHMS:
+                raise ValueError("Unknown BF-free Shading Correction algorithm")
 
         if series is not None:
             if isinstance(series, bool) or not isinstance(series, int):
@@ -1375,20 +1381,15 @@ class SlideRegistry:
                     )
             else:
                 if shadow_correction:
-                    store = (
-                        ensure_cache(
-                            path,
-                            selection=sel_opt,
-                            on_progress=on_progress,
-                            shadow_correction=True,
-                        )
-                        if sel_opt is not None
-                        else ensure_cache(
-                            path,
-                            on_progress=on_progress,
-                            shadow_correction=True,
-                        )
-                    )
+                    cache_kwargs: dict[str, Any] = {
+                        "on_progress": on_progress,
+                        "shadow_correction": True,
+                    }
+                    if sel_opt is not None:
+                        cache_kwargs["selection"] = sel_opt
+                    if shading_algorithm is not None:
+                        cache_kwargs["shading_algorithm"] = shading_algorithm
+                    store = ensure_cache(path, **cache_kwargs)
                 else:
                     store = (
                         ensure_cache(path, selection=sel_opt, on_progress=on_progress)

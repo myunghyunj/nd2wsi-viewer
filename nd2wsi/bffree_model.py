@@ -15,7 +15,14 @@ from pathlib import Path
 
 import numpy as np
 
+from . import bffree_candidates as candidates
 from . import bffree_consensus as consensus
+from .bffree_serialization import (
+    CANDIDATE_ALGORITHMS,
+    CANDIDATE_SCHEMAS,
+    SCHEMA_BY_ALGORITHM,
+    VALID_BFFREE_ALGORITHMS,
+)
 
 LEGACY_SCHEMA = "BF_free_periodic_x1/1"
 LEGACY_FIELD_NAMES = frozenset(("model_schema", "channel_indices", "enabled", "gain_x",
@@ -241,17 +248,39 @@ class Model:
         if names == {name + ".npy" for name in LEGACY_FIELD_NAMES}:
             return LegacyModel(path)
         if names == {name + ".npy" for name in FIELD_NAMES}:
+            schema_name = None
+            probe_pos = path.tell() if hasattr(path, "read") else None
+            try:
+                with np.load(path, allow_pickle=False) as probe:
+                    raw_schema = probe["model_schema"]
+                    if raw_schema.shape == () and raw_schema.dtype.kind == "U":
+                        schema_name = str(raw_schema.item())
+            finally:
+                if probe_pos is not None:
+                    path.seek(probe_pos)
+            if schema_name in CANDIDATE_SCHEMAS:
+                return candidates.CandidateModel(path, max_model_bytes=MAX_MODEL_BYTES)
             return consensus.Model(path, max_model_bytes=MAX_MODEL_BYTES)
         raise ValueError("Unsupported BF-free model archive")
 
 
-def fit(raw32, metadata, output, *, check=lambda: None, progress=lambda _fraction: None):
-    """Fit the frozen fluorescence-only consensus procedure.
+def fit(
+    raw32,
+    metadata,
+    output,
+    *,
+    check=lambda: None,
+    progress=lambda _fraction: None,
+    algorithm: str = "consensus",
+):
+    """Fit a fluorescence-only BF-free shading correction model.
 
     `raw32` contains actual 32x32 means sorted by original channel index.
     Source/selection fingerprints remain the caller's transaction boundary;
     metadata cannot carry BF-derived support, geometry or acquisition priors.
     """
+    if not isinstance(algorithm, str) or algorithm not in VALID_BFFREE_ALGORITHMS:
+        raise ValueError(f"Unknown BF-free shading algorithm: {algorithm!r}")
     check()
     native, pairs = _input_contract(raw32, metadata)
     memory = _workspace_plan(raw32.shape)
@@ -266,34 +295,76 @@ def fit(raw32, metadata, output, *, check=lambda: None, progress=lambda _fractio
         raise ValueError("BF-free model output must have an .npz suffix")
     progress(0.)
     names = [name for _, name in pairs]
-    prediction = consensus.fit_prediction(raw32, names, native, check=check, progress=progress)
-    selected, enabled = [], []
-    for row, ((index, name), rec) in enumerate(zip(pairs, prediction["channel_models"])):
-        applied = bool(rec["applied"])
-        enabled.append(applied)
-        field = rec["model"]
-        if applied:
-            amplitude_max = float(np.max(field["joint_amplitude_nodes"]))
-            bounds = [1 + amplitude_max * float(min(field["template_values"])),
-                      1 + amplitude_max * float(max(field["template_values"]))]
-        else:
-            bounds = [1., 1.]
-        selected.append({"channel": name, "channel_index": index, "input_row": row,
-            "model": "consensus" if applied else None,
-            "outcome": "fitted" if applied else "unchanged", "enabled": applied,
-            "reason": "DAPI_identity_policy" if name == "DAPI" else (rec["template_reason"] or rec["reason"]),
-            "axes": [] if field is None else [{"axis": field["axis"], "status": rec["status"],
-                "period_native_pixels": field["period_native_pixels"],
-                "frequency_cycles_per_native_pixel": field["frequency_cycles_per_native_pixel"],
-                "supported_harmonics": field["supported_harmonics"]}],
-            "gain_min": bounds[0], "gain_max": bounds[1]})
-    result = {"schema": SCHEMA, "experimental": False, "production_eligible": True,
-        "uses_bf": False, "BF_modified": False, "DAPI_modified": False,
-        "temporal_normalization": False, "config": consensus.frozen_config(), "selected": selected,
-        "target_channels": names, "supported_channel_axis_count": sum(enabled),
-        "working_memory": memory, "native_shape_yx": list(native), "input_shape_cyx": list(raw32.shape),
-        "abstention_policy": "Own-channel template acceptance; unsupported channels and DAPI stay identity",
-        "limitation": "Within-acquisition periodic consistency cannot distinguish illumination from repeating specimen structures; biological preservation is not established by this fit."}
+    target_schema = SCHEMA_BY_ALGORITHM[algorithm]
+    if algorithm in CANDIDATE_ALGORITHMS:
+        prediction = candidates.fit_candidate_prediction(
+            raw32, names, native, algorithm, check=check, progress=progress
+        )
+        selected, enabled = [], []
+        for row, ((index, name), rec) in enumerate(zip(pairs, prediction["channel_models"])):
+            applied = bool(rec["applied"])
+            enabled.append(applied)
+            bounds = rec.get("gain_bounds") or [1.0, 1.0]
+            selected.append({
+                "channel": name,
+                "channel_index": index,
+                "input_row": row,
+                "model": algorithm if applied else None,
+                "outcome": "fitted" if applied else "unchanged",
+                "enabled": applied,
+                "reason": "DAPI_identity_policy" if name == "DAPI" else (rec.get("template_reason") or rec.get("reason")),
+                "axes": list(rec.get("axes_summary") or []),
+                "gain_min": float(bounds[0]),
+                "gain_max": float(bounds[1]),
+            })
+        result = {
+            "schema": target_schema,
+            "algorithm": algorithm,
+            "experimental": False,
+            "production_eligible": True,
+            "uses_bf": False,
+            "BF_modified": False,
+            "DAPI_modified": False,
+            "temporal_normalization": False,
+            "config": candidates.frozen_candidate_config(target_schema),
+            "selected": selected,
+            "target_channels": names,
+            "supported_channel_axis_count": sum(enabled),
+            "working_memory": memory,
+            "native_shape_yx": list(native),
+            "input_shape_cyx": list(raw32.shape),
+            "abstention_policy": "Own-channel periodic acceptance; unsupported channels and DAPI stay identity",
+            "limitation": "Within-acquisition periodic consistency cannot distinguish illumination from repeating specimen structures; biological preservation is not established by this fit.",
+        }
+    else:
+        prediction = consensus.fit_prediction(raw32, names, native, check=check, progress=progress)
+        selected, enabled = [], []
+        for row, ((index, name), rec) in enumerate(zip(pairs, prediction["channel_models"])):
+            applied = bool(rec["applied"])
+            enabled.append(applied)
+            field = rec["model"]
+            if applied:
+                amplitude_max = float(np.max(field["joint_amplitude_nodes"]))
+                bounds = [1 + amplitude_max * float(min(field["template_values"])),
+                          1 + amplitude_max * float(max(field["template_values"]))]
+            else:
+                bounds = [1., 1.]
+            selected.append({"channel": name, "channel_index": index, "input_row": row,
+                "model": "consensus" if applied else None,
+                "outcome": "fitted" if applied else "unchanged", "enabled": applied,
+                "reason": "DAPI_identity_policy" if name == "DAPI" else (rec["template_reason"] or rec["reason"]),
+                "axes": [] if field is None else [{"axis": field["axis"], "status": rec["status"],
+                    "period_native_pixels": field["period_native_pixels"],
+                    "frequency_cycles_per_native_pixel": field["frequency_cycles_per_native_pixel"],
+                    "supported_harmonics": field["supported_harmonics"]}],
+                "gain_min": bounds[0], "gain_max": bounds[1]})
+        result = {"schema": SCHEMA, "experimental": False, "production_eligible": True,
+            "uses_bf": False, "BF_modified": False, "DAPI_modified": False,
+            "temporal_normalization": False, "config": consensus.frozen_config(), "selected": selected,
+            "target_channels": names, "supported_channel_axis_count": sum(enabled),
+            "working_memory": memory, "native_shape_yx": list(native), "input_shape_cyx": list(raw32.shape),
+            "abstention_policy": "Own-channel template acceptance; unsupported channels and DAPI stay identity",
+            "limitation": "Within-acquisition periodic consistency cannot distinguish illumination from repeating specimen structures; biological preservation is not established by this fit."}
     prediction_text = json.dumps(prediction, separators=(",", ":"), allow_nan=False)
     payload = json.dumps(result, indent=2, allow_nan=False) + "\n"
     if len(prediction_text) * 4 + 4096 > MAX_MODEL_BYTES:
@@ -302,7 +373,7 @@ def fit(raw32, metadata, output, *, check=lambda: None, progress=lambda _fractio
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".bffree-consensus-model-", dir=output.parent) as folder:
         staged = Path(folder) / "model.npz"
-        np.savez_compressed(staged, model_schema=np.asarray(SCHEMA),
+        np.savez_compressed(staged, model_schema=np.asarray(target_schema),
             channel_indices=np.asarray([index for index, _ in pairs], dtype=np.int64),
             channel_names=np.asarray(names), enabled=np.asarray(enabled, dtype=bool),
             native_shape_yx=np.asarray(native, dtype=np.int64),

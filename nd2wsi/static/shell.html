@@ -190,6 +190,7 @@
 <dialog id="shading-confirm" aria-labelledby="shading-confirm-title" aria-describedby="shading-confirm-persistence shading-confirm-estimate">
   <h2 id="shading-confirm-title">Shading Correction</h2>
   <p id="shading-confirm-persistence" aria-live="polite">Applying correction rebuilds and saves this slide's display pyramid. Original measurements stay unchanged.</p>
+  <div id="shading-algorithm-picker" class="shading-algorithm-picker" role="radiogroup" aria-label="Shading Correction algorithm"></div>
   <p id="shading-confirm-estimate">Est. time: unavailable until preparation starts</p>
   <div class="shading-confirm-actions">
     <button id="shading-confirm-cancel" type="button">Cancel</button>
@@ -206,6 +207,7 @@
   </div>
   <div id="initial-shading-prompt-file"></div>
   <p id="initial-shading-prompt-body">Generate the initial pyramidal cache with Shading Correction applied? Original pixel measurements stay unchanged. If no valid shading pattern is detected, a regular pyramid will be generated automatically.</p>
+  <div id="initial-shading-algorithm-picker" class="shading-algorithm-picker" role="radiogroup" aria-label="Shading Correction algorithm"></div>
   <p id="initial-shading-prompt-estimate" hidden></p>
   <div class="initial-shading-prompt-actions">
     <button id="initial-shading-prompt-no" type="button">No</button>

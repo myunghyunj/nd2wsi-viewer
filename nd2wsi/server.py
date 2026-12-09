@@ -904,8 +904,11 @@ def make_handler(
                 if st is not None and sub in ("/api/shading/start", "/api/shading/revoke", "/api/shading/cancel"):
                     try:
                         data = self._body_json(limit=1000)
-                        allowed = ({"generation", "method", "experimental_confirmed"}
-                                   if sub == "/api/shading/start" else {"generation"})
+                        allowed = (
+                            {"generation", "method", "experimental_confirmed", "algorithm", "replace_existing"}
+                            if sub == "/api/shading/start"
+                            else {"generation"}
+                        )
                         if (not isinstance(data, dict) or "generation" not in data
                                 or set(data) - allowed or not isinstance(data["generation"], str)):
                             raise ValueError("expected the current slide generation")
@@ -915,6 +918,15 @@ def make_handler(
                             if ("experimental_confirmed" in data
                                     and not isinstance(data["experimental_confirmed"], bool)):
                                 raise ValueError("Experimental confirmation must be a boolean")
+                            if "replace_existing" in data and type(data["replace_existing"]) is not bool:
+                                raise ValueError("replace_existing must be a boolean")
+                            if "algorithm" in data and data["algorithm"] is not None:
+                                from .bffree_serialization import VALID_BFFREE_ALGORITHMS
+
+                                if data.get("method", "bffree") != "bffree":
+                                    raise ValueError("Algorithm selection applies only to BF-free Shading Correction")
+                                if not isinstance(data["algorithm"], str) or data["algorithm"] not in VALID_BFFREE_ALGORITHMS:
+                                    raise ValueError("Unknown BF-free Shading Correction algorithm")
                     except (ValueError, json.JSONDecodeError) as e:
                         return self._error(400, str(e))
                     try:
@@ -925,10 +937,18 @@ def make_handler(
                         if not st.correction_write_allowed:
                             return self._error(403, "Agent windows can replace pyramids only in their private exports folder")
                         if sub == "/api/shading/start":
-                            if "method" not in data:
+                            if "method" not in data and "algorithm" not in data and "replace_existing" not in data:
                                 return self._json(controller.start())
-                            return self._json(controller.start(data["method"],
-                                experimental_confirmed=data.get("experimental_confirmed", False)))
+                            start_kwargs: dict[str, Any] = {}
+                            if "experimental_confirmed" in data:
+                                start_kwargs["experimental_confirmed"] = data["experimental_confirmed"]
+                            if "algorithm" in data:
+                                start_kwargs["algorithm"] = data["algorithm"]
+                            if "replace_existing" in data:
+                                start_kwargs["replace_existing"] = data["replace_existing"]
+                            if "method" in data:
+                                return self._json(controller.start(data["method"], **start_kwargs))
+                            return self._json(controller.start(**start_kwargs))
                         action = {"/api/shading/revoke": controller.revoke,
                                   "/api/shading/cancel": controller.cancel}[sub]
                         return self._json(action())
@@ -1011,6 +1031,14 @@ def make_handler(
                     if type(raw_shadow) is not bool:
                         return self._error(400, "shadow_correction must be a boolean")
                     shadow_correction = raw_shadow
+                shading_algorithm: str | None = None
+                if isinstance(data, dict) and "shading_algorithm" in data and data["shading_algorithm"] is not None:
+                    from .bffree_serialization import VALID_BFFREE_ALGORITHMS
+
+                    raw_alg = data["shading_algorithm"]
+                    if not isinstance(raw_alg, str) or raw_alg not in VALID_BFFREE_ALGORITHMS:
+                        return self._error(400, "shading_algorithm must be a valid BF-free algorithm")
+                    shading_algorithm = raw_alg
                 job = data.get("job") if isinstance(data, dict) else None
                 if job and not JOB_RE.match(str(job)):
                     job = None
@@ -1028,6 +1056,8 @@ def make_handler(
                     open_kwargs["series"] = series_arg
                 if shadow_correction:
                     open_kwargs["shadow_correction"] = True
+                    if shading_algorithm is not None:
+                        open_kwargs["shading_algorithm"] = shading_algorithm
                 sid = registry.open_path(path, **open_kwargs)
                 if job:
                     _job_update(job, state="done", pct=100)

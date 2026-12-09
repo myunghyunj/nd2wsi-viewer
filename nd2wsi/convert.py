@@ -510,6 +510,7 @@ def ensure_cache(
     kind: str = "auto",
     on_status: Callable[[str], None] | None = None,
     shadow_correction: bool = False,
+    shading_algorithm: str | None = None,
 ) -> Path:
     """The store to open for this slide and selection, building if needed.
 
@@ -532,6 +533,7 @@ def ensure_cache(
         kind=kind,
         on_status=on_status,
         shadow_correction=shadow_correction,
+        shading_algorithm=shading_algorithm,
         hooks=_hooks(),
     )
 

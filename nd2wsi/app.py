@@ -126,6 +126,7 @@ def open_or_convert(
     on_progress=None,
     *,
     shadow_correction: bool = False,
+    shading_algorithm: str | None = None,
 ) -> Path:
     """The path the server should open for this slide.
 
@@ -143,6 +144,11 @@ def open_or_convert(
 
     if type(shadow_correction) is not bool:
         raise ValueError("shadow_correction must be a boolean")
+    if shading_algorithm is not None:
+        from .bffree_serialization import VALID_BFFREE_ALGORITHMS
+
+        if not isinstance(shading_algorithm, str) or shading_algorithm not in VALID_BFFREE_ALGORITHMS:
+            raise ValueError("Unknown BF-free Shading Correction algorithm")
     if nd2_path.suffix.lower() == SINGLE_FILE_SUFFIX:
         if on_status:
             on_status(f"opening {nd2_path.name} …")
@@ -162,6 +168,14 @@ def open_or_convert(
     if on_status:
         on_status(f"opening {nd2_path.name} …")
     if shadow_correction:
+        if shading_algorithm is not None:
+            return ensure_cache(
+                nd2_path,
+                on_progress=on_progress,
+                on_status=on_status,
+                shadow_correction=True,
+                shading_algorithm=shading_algorithm,
+            )
         return ensure_cache(
             nd2_path,
             on_progress=on_progress,
@@ -212,6 +226,37 @@ def _resolve_shadow_choice(path: Path, shadow_choices: dict[str, bool] | None) -
             val = shadow_choices[key]
             return type(val) is bool and val is True
     return False
+
+
+def _normalize_shading_algorithms(shading_algorithms) -> dict[str, str]:
+    if not isinstance(shading_algorithms, dict):
+        return {}
+    from .bffree_serialization import VALID_BFFREE_ALGORITHMS
+
+    normalized: dict[str, str] = {}
+    for key, val in shading_algorithms.items():
+        if not isinstance(key, (str, Path)):
+            continue
+        if not isinstance(val, str) or val not in VALID_BFFREE_ALGORITHMS:
+            continue
+        for candidate in _path_lookup_keys(key):
+            normalized[candidate] = val
+    return normalized
+
+
+def _resolve_shading_algorithm(
+    path: Path, shading_algorithms: dict[str, str] | None
+) -> str | None:
+    if not isinstance(shading_algorithms, dict) or not shading_algorithms:
+        return None
+    from .bffree_serialization import VALID_BFFREE_ALGORITHMS
+
+    for key in reversed(_path_lookup_keys(path)):
+        if key in shading_algorithms:
+            val = shading_algorithms[key]
+            if isinstance(val, str) and val in VALID_BFFREE_ALGORITHMS:
+                return val
+    return None
 
 
 _PENDING_OPENS: list = []
@@ -1051,11 +1096,11 @@ class Api:
         }
 
     def open_slide(self):
-        import webview
-
         with self._open_lock:
             path, self._initial = self._initial, None
         if path is None:
+            import webview
+
             window = self._dialog_window()
             picked = (
                 window.create_file_dialog(
@@ -1076,7 +1121,7 @@ class Api:
         """A file dropped onto the entry page."""
         return self.open_paths([path])
 
-    def open_paths(self, paths, shadow_choices=None):
+    def open_paths(self, paths, shadow_choices=None, shading_algorithms=None):
         """Several slides at once, converted one by one."""
         self._status = ""
         good = []
@@ -1094,9 +1139,16 @@ class Api:
         if not good:
             return None
         normalized = _normalize_shadow_choices(shadow_choices)
-        if not normalized:
+        normalized_algs = _normalize_shading_algorithms(shading_algorithms)
+        if not normalized and not normalized_algs:
             return self._launch_many(good)
-        return self._launch_many(good, shadow_choices=normalized)
+        if not normalized_algs:
+            return self._launch_many(good, shadow_choices=normalized)
+        return self._launch_many(
+            good,
+            shadow_choices=normalized,
+            shading_algorithms=normalized_algs,
+        )
 
     def pick_paths(self):
         """Native open dialog for the tab shell's '+' button (no convert)."""
@@ -1201,7 +1253,15 @@ class Api:
 
         return {"ok": True, "items": _list_recent_files_safe()}
 
-    def _open_registered(self, path: Path, note, frac, *, shadow_correction: bool = False) -> str:
+    def _open_registered(
+        self,
+        path: Path,
+        note,
+        frac,
+        *,
+        shadow_correction: bool = False,
+        shading_algorithm: str | None = None,
+    ) -> str:
         with self._translucent_lock:
             if self._translucent_owner_closed:
                 raise RuntimeError("The viewer window is closing")
@@ -1224,7 +1284,18 @@ class Api:
             self._prepare_handoff()
             return _server_url(server)
         if shadow_correction is True:
-            store = open_or_convert(path, on_status=note, on_progress=frac, shadow_correction=True)
+            if shading_algorithm is not None:
+                store = open_or_convert(
+                    path,
+                    on_status=note,
+                    on_progress=frac,
+                    shadow_correction=True,
+                    shading_algorithm=shading_algorithm,
+                )
+            else:
+                store = open_or_convert(
+                    path, on_status=note, on_progress=frac, shadow_correction=True
+                )
         else:
             store = open_or_convert(path, on_status=note, on_progress=frac)
         with self._server_lock:
@@ -1249,10 +1320,11 @@ class Api:
         self._prepare_handoff()
         return url
 
-    def _launch_many(self, paths, shadow_choices=None):
+    def _launch_many(self, paths, shadow_choices=None, shading_algorithms=None):
         url = None
         n = len(paths)
         normalized_choices = _normalize_shadow_choices(shadow_choices)
+        normalized_algs = _normalize_shading_algorithms(shading_algorithms)
         for i, p in enumerate(paths):
             tag = f" ({i + 1} of {n})" if n > 1 else ""
 
@@ -1270,7 +1342,13 @@ class Api:
                 # a plate file skips conversion; the bar stays up while the
                 # registry opens it, which reads a few frames for its window
                 if _resolve_shadow_choice(p, normalized_choices):
-                    url = self._open_registered(p, note, frac, shadow_correction=True)
+                    alg = _resolve_shading_algorithm(p, normalized_algs)
+                    if alg is not None:
+                        url = self._open_registered(
+                            p, note, frac, shadow_correction=True, shading_algorithm=alg
+                        )
+                    else:
+                        url = self._open_registered(p, note, frac, shadow_correction=True)
                 else:
                     url = self._open_registered(p, note, frac)
             except Exception as e:
