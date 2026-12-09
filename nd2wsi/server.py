@@ -937,11 +937,16 @@ def make_handler(
                         if not st.correction_write_allowed:
                             return self._error(403, "Agent windows can replace pyramids only in their private exports folder")
                         if sub == "/api/shading/start":
-                            if "method" not in data and "algorithm" not in data and "replace_existing" not in data:
+                            if (
+                                "method" not in data
+                                and "experimental_confirmed" not in data
+                                and "algorithm" not in data
+                                and "replace_existing" not in data
+                            ):
                                 return self._json(controller.start())
-                            start_kwargs: dict[str, Any] = {}
-                            if "experimental_confirmed" in data:
-                                start_kwargs["experimental_confirmed"] = data["experimental_confirmed"]
+                            start_kwargs: dict[str, Any] = {
+                                "experimental_confirmed": data.get("experimental_confirmed", False),
+                            }
                             if "algorithm" in data:
                                 start_kwargs["algorithm"] = data["algorithm"]
                             if "replace_existing" in data:
