@@ -717,6 +717,14 @@ class ShadingCorrectionController:
     def _start(self, operation, method="h"):
         self.status()  # Observe another window's committed cache first.
         with self._lock:
+            lingering = (
+                self._thread
+                if (self._status["state"] not in _ACTIVE and self._thread and self._thread.is_alive())
+                else None
+            )
+        if lingering is not None and lingering is not threading.current_thread():
+            lingering.join(timeout=5.0)
+        with self._lock:
             if self._closed:
                 raise ValueError("This slide's Shading Correction controller is closed")
             if self._status["state"] in _ACTIVE or (self._thread and self._thread.is_alive()):

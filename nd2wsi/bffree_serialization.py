@@ -7,7 +7,12 @@ caches keep their exact provenance checks without being rewritten.
 SCHEMA = "BF_free_consensus/1"
 NATIVE_CONTRACT = "BF-free-consensus-native-sampled-T-P-spaced-A-then-box-mean"
 
-_CONTRACTS = {
+QHD_2D_AFFINE_SCHEMA = "BF_free_qhd_2d_affine/1"
+QHD_2D_AFFINE_NATIVE_CONTRACT = (
+    "BF-free-qhd-2d-affine-native-c2-spline-pedestal-then-box-mean"
+)
+
+_CONSENSUS_CONTRACTS = {
     SCHEMA: {
         "method": "consensus",
         "display_name": "Consensus",
@@ -19,7 +24,18 @@ _CONTRACTS = {
         "native_contract": "BF-free-consensus-rank1-native-sampled-T-P-spaced-A-then-box-mean",
     },
 }
-SUPPORTED_SCHEMAS = frozenset(_CONTRACTS)
+SUPPORTED_SCHEMAS = frozenset(_CONSENSUS_CONTRACTS)
+
+_CONTRACTS = {
+    **_CONSENSUS_CONTRACTS,
+    QHD_2D_AFFINE_SCHEMA: {
+        "method": "qhd_2d_affine",
+        "algorithm": "qhd_2d_affine",
+        "display_name": "2D Quadrature Harmonic + Pedestal",
+        "native_contract": QHD_2D_AFFINE_NATIVE_CONTRACT,
+    },
+}
+ALL_BFFREE_SCHEMAS = frozenset(_CONTRACTS)
 
 
 def contract_for_schema(schema):

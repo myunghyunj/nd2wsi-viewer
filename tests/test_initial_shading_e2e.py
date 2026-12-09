@@ -32,6 +32,9 @@ REAL_IS3_PATH = Path("/Users/myunghyunjeong/Desktop/IS_3.nd2")
 DESKTOP_SHARED_CACHE = Path("/Users/myunghyunjeong/Desktop/nd2wsi")
 
 
+_LOOPBACK_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
 def _post_json(url: str, payload: object, *, timeout: float = 110.0) -> tuple[int, dict]:
     body = json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(
@@ -41,7 +44,7 @@ def _post_json(url: str, payload: object, *, timeout: float = 110.0) -> tuple[in
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _LOOPBACK_OPENER.open(req, timeout=timeout) as resp:
             return resp.status, json.load(resp)
     except urllib.error.HTTPError as exc:
         return exc.code, json.load(exc)

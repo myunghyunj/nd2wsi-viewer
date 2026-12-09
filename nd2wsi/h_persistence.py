@@ -30,8 +30,8 @@ from typing import Any
 import numpy as np
 
 from .bffree_serialization import (
+    ALL_BFFREE_SCHEMAS,
     NATIVE_CONTRACT,
-    SUPPORTED_SCHEMAS,
     contract_for_schema,
 )
 from .cache import (
@@ -98,7 +98,7 @@ def _bffree_source_binding(model, labels, shape):
         raise ValueError("Invalid BF-free target channel mapping")
     if tuple(model.native_shape_yx) != tuple(shape[-2:]):
         raise ValueError("BF-free model native geometry differs from source")
-    if model.model_schema in SUPPORTED_SCHEMAS:
+    if model.model_schema in ALL_BFFREE_SCHEMAS:
         if (any(mapping.get(name) != index for name, index in zip(model.channel_names, model.indices))
                 or any(name == "DAPI" and enabled for name, enabled in zip(model.channel_names, model.enabled))):
             raise ValueError("Consensus model channels differ from original source channels")
@@ -184,7 +184,7 @@ def load_model(container, manifest):
             stored_labels = [row.get("label") for row in stored_attrs.get("omero", {}).get("channels", [])]
             if stored_labels != labels:
                 raise ValueError("Stored BF-free source channel provenance differs")
-            if model.model_schema in SUPPORTED_SCHEMAS:
+            if model.model_schema in ALL_BFFREE_SCHEMAS:
                 if (correction.get("model_schema") != model.model_schema
                         or provenance.get("model_schema") != model.model_schema
                         or correction.get("experimental") is not False
@@ -417,7 +417,7 @@ def prepare_apply(state, model, model_record, event, progress):
         source_labels = source_mapping = None
         native_contract = "H(native)-then-box-mean"
         if method == "bffree":
-            consensus = model.model_schema in SUPPORTED_SCHEMAS
+            consensus = model.model_schema in ALL_BFFREE_SCHEMAS
             source_labels = [channel["label"] for channel in state.attrs["omero"]["channels"]]
             source_mapping = _bffree_source_binding(model, source_labels, native.shape)
             native_contract = (contract_for_schema(model.model_schema)["native_contract"]
@@ -639,7 +639,7 @@ def build_initial_corrected_single_file(
 
     model_payload = Path(filesystem_path(model.path)).read_bytes()
     model_schema = getattr(model, "model_schema", "")
-    consensus = model_schema in SUPPORTED_SCHEMAS
+    consensus = model_schema in ALL_BFFREE_SCHEMAS
     native_contract = (
         contract_for_schema(model_schema)["native_contract"]
         if consensus

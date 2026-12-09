@@ -39,6 +39,9 @@ def _make_eligible_nd2(path: Path) -> Path:
     return path
 
 
+_LOOPBACK_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
 def _post_json(url: str, payload: object, *, raw_body: bytes | None = None) -> tuple[int, dict]:
     body = raw_body if raw_body is not None else json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(
@@ -48,7 +51,7 @@ def _post_json(url: str, payload: object, *, raw_body: bytes | None = None) -> t
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=10) as resp:
+        with _LOOPBACK_OPENER.open(req, timeout=10) as resp:
             return resp.status, json.load(resp)
     except urllib.error.HTTPError as exc:
         return exc.code, json.load(exc)

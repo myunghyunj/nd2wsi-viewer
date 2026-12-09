@@ -1051,11 +1051,11 @@ class Api:
         }
 
     def open_slide(self):
-        import webview
-
         with self._open_lock:
             path, self._initial = self._initial, None
         if path is None:
+            import webview
+
             window = self._dialog_window()
             picked = (
                 window.create_file_dialog(
