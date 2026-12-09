@@ -544,7 +544,7 @@ legacy = [
 
 [[package]]
 name = "nd2wsi-viewer"
-version = "2.6.15"
+version = "2.6.16"
 source = { editable = "." }
 dependencies = [
     { name = "dask", extra = ["array"] },

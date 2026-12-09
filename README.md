@@ -20,6 +20,7 @@
 
 ## Recent updates
 
+- **2D quadrature phase-tracking Shading Correction (`2.6.16`).** Upgrade retrospective BF-free fluorescence Shading Correction (`FITC` / `CY3`) to a 2D quadrature harmonic + conservative dark-pedestal model (`BF_free_qhd_2d_affine/1`) with $C^2$ bicubic patch splines and `32`-pixel `sinc` deconvolution, removing 2D tile grids and stage-drifted seam bands across both X and Y axes while keeping `DAPI` / `BF` bit-identical and preserving read compatibility with existing `BF_free_consensus/1` `.nd2svs` caches. [2.6.16 release notes](docs/release-notes-2.6.16.md).
 - **Initial pyramidal cache Shading Correction prompt (`2.6.15`).** Prompt Yes/No before initial pyramidal cache generation on uncached eligible ND2 scans (both on the start screen and when adding tabs, and individually per eligible file when opening multiple files at once), automatically falling back to a regular pyramid if no valid pattern is detected (`unchanged`), **No** is selected, or the prompt is dismissed. [2.6.15 release notes](docs/release-notes-2.6.15.md).
 - **Reliable macOS SVG & file exports (`2.6.14`).** Keep large SVG, OME-TIFF, ND2, and Astromap downloads active while the macOS Save dialog stays open (preventing truncated SVG files and Adobe Illustrator `[STEX]` open errors), stage macOS downloads atomically so **Replace** overwrites existing exports cleanly, and pin `limnd2` `0.4.0` to its SHA-256-verified GitHub release wheel. [2.6.14 release notes](docs/release-notes-2.6.14.md).
 - **Quantitative TIFF corrections and reproducible views (`2.6.13`).** Open the correct channel metadata and pixel calibration for each OME-TIFF specimen, export native Astromap ROI measurements, and share named fields of view or comparison landmarks. Concurrent annotation edits now produce a recovery draft. [2.6.13 release notes](docs/release-notes-2.6.13.md).
@@ -44,7 +45,7 @@
 
 | Platform | Download | Requirements |
 | --- | --- | --- |
-| macOS (2.6.15) | [DMG](https://github.com/myunghyunj/nd2wsi-viewer/releases/download/v2.6.15/nd2wsi-viewer-2.6.15-macos-arm64.dmg) | Apple silicon · macOS 14 or later |
+| macOS (2.6.16) | [DMG](https://github.com/myunghyunj/nd2wsi-viewer/releases/download/v2.6.16/nd2wsi-viewer-2.6.16-macos-arm64.dmg) | Apple silicon · macOS 14 or later |
 | Windows (2.6.14) | [Installer](https://github.com/myunghyunj/nd2wsi-viewer/releases/download/v2.6.14/nd2wsi-viewer-2.6.14-windows-x64-setup.exe) · [Portable ZIP](https://github.com/myunghyunj/nd2wsi-viewer/releases/download/v2.6.14/nd2wsi-viewer-2.6.14-windows-x64.zip) | Windows 11 (x64, or ARM64 via x64 emulation) · WebView2 |
 
 On macOS, drag the app into **Applications**; on first launch, choose **System Settings → Privacy & Security → Open Anyway** once (ad-hoc signed; signed Sparkle updates run from **nd2wsi-viewer → Check for Updates…** thereafter). On Windows, run the per-user **Installer** (no administrator prompt) or extract the entire **Portable ZIP** keeping `_internal` beside `nd2wsi-viewer.exe`, and allow the SmartScreen unsigned-publisher prompt if shown (verify against the accompanying `.sha256` checksum). See the [installation guide](docs/user-guide.md#get-started).
