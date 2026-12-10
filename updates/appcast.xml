@@ -4,6 +4,22 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <channel>
         <title>nd2wsi-viewer</title>
         <item>
+            <title>2.6.16</title>
+            <pubDate>Thu, 10 Dec 2026 01:20:00 GMT</pubDate>
+            <sparkle:version>2.6.16</sparkle:version>
+            <sparkle:shortVersionString>2.6.16</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description><![CDATA[<h2>2D quadrature phase-tracking Shading Correction</h2>
+<ul>
+<li><strong>2D quadrature phase-tracking Shading Correction (<code>BF_free_qhd_2d_affine/1</code>).</strong> Both the toolbar <strong>Shading Correction</strong> action and the initial pyramidal cache <strong>Shading Correction</strong> prompt now fit a non-separable 2D affine illumination model on <code>32×32</code> <code>FITC</code> / <code>CY3</code> block means. Independent X and Y patch-Welch harmonic discovery, 2D quadrature (<code>cos</code>/<code>sin</code>) local phase and amplitude tracking, <code>32</code>-pixel box <code>sinc</code> deconvolution, 2D tile-corner cross modes, and C² bicubic patch splines track non-rigid stage seam drift and spatial illumination variation across both axes without ringing or derivative kinks.</li>
+<li><strong>Conservative sCMOS dark-pedestal restoration &amp; scientific invariants.</strong> Empty-glass background detection estimates additive camera dark offset only when contiguous locally-flat background clusters fall within physical camera offset bounds, safely keeping <code>dark_offset = 0</code> on full-FOV tissue or elevated hydrogel baselines. <code>BF</code> pixels and camera geometry priors are never read, <code>DAPI</code> and <code>BF</code> remain exact identity, gains stay bounded within <code>[0.5, 2.0]</code>, unshaded acquisitions abstain cleanly, and quantitative <code>TIFF</code> / <code>ND2</code> ROI exports remain bit-identical to original native Level-0 pixels.</li>
+<li><strong>Seamless backward cache compatibility.</strong> Existing <code>.nd2svs</code> caches saved with <code>BF_free_consensus/1</code>, <code>BF_free_consensus_rank1/1</code>, or <code>BF_free_periodic_x1/1</code> continue to open with their full cryptographic provenance checks without needing to be rebuilt.</li>
+</ul>
+<p><a href="https://github.com/myunghyunj/nd2wsi-viewer/blob/v2.6.16/docs/release-notes-2.6.16.md">Full release notes</a></p>]]></description>
+            <enclosure url="https://github.com/myunghyunj/nd2wsi-viewer/releases/download/v2.6.16/nd2wsi-viewer-2.6.16-macos-arm64.dmg" length="135381988" type="application/octet-stream" sparkle:edSignature="s69/H4wBPYOmWqX1sDnj3KPdZc5DL4TxMU3Z37MkVMZ2X+RpNE1lI7n0g6GHG08BbQpuntO1b82AMLu6SgBFCw=="></enclosure>
+        </item>
+        <item>
             <title>2.6.15</title>
             <pubDate>Mon, 07 Dec 2026 14:34:25 GMT</pubDate>
             <sparkle:version>2.6.15</sparkle:version>
@@ -770,6 +786,6 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
         </item>
     </channel>
 </rss><!-- sparkle-signatures:
-edSignature: mIi0Is5KUS9D3GHBE+qjFPb91YFHnJpfZQ9VJ5MND+Es/fl4id07kCShckg2OBopJ9d0Pwj1xkinZO880L35Aw==
-length: 80584
+edSignature: zT1DRnWYd9F4stK8HufzbIKd+mQadnF4E2sZzk9jRHZEwUMWnOJ27t7UPRoDWDRvH2mIPPB2s+W8yUGxiLSKBw==
+length: 83328
 -->
