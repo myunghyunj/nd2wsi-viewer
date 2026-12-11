@@ -10,7 +10,7 @@ In development scans, the grid was associated with uneven illumination across
 stitched camera fields. The algorithm estimates the image pattern; it does not
 diagnose the optical cause of shading in a new scan.
 
-## How it works (`v2.6.16`, `BF_free_qhd_2d_affine/1`)
+## How it works
 
 A single fixed or 1D-only correction misses orthogonal tile seams and cannot
 track non-rigid stage drift across a large stitched scan. Starting in
@@ -60,7 +60,9 @@ slides or normalise a time series.
   `BF_free_periodic_x1/1`) remain readable with their provenance checks without
   rebuilding.
 
-## Whole-slide benchmark (`v2.6.15` 1D Consensus vs `v2.6.16` 2D QHD)
+## What the development checks show
+
+### Whole-slide benchmark (`v2.6.15` 1D Consensus vs `v2.6.16` 2D QHD)
 
 Three anonymized single-frame stitched 4-channel (`FITC`, `CY3`, `DAPI`, `BF`,
 `uint16`, `~0.660 µm/px`) whole-slide ND2 acquisitions were benchmarked
