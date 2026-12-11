@@ -6,9 +6,9 @@
 
 | Channel | Download | Verification |
 | --- | --- | --- |
-| SLACS-module 2.6.14 | [Installer](https://github.com/myunghyunj/nd2wsi-viewer/releases/download/v2.6.14_SLACS-module/nd2wsi-viewer-2.6.14_SLACS-module-windows-x64-setup.exe) · [Portable ZIP](https://github.com/myunghyunj/nd2wsi-viewer/releases/download/v2.6.14_SLACS-module/nd2wsi-viewer-2.6.14_SLACS-module-windows-x64.zip) | [Release and checksums](https://github.com/myunghyunj/nd2wsi-viewer/releases/tag/v2.6.14_SLACS-module) |
+| SLACS-module 2.6.17 | [Installer](https://github.com/myunghyunj/nd2wsi-viewer/releases/download/v2.6.17_SLACS-module/nd2wsi-viewer-2.6.17_SLACS-module-windows-x64-setup.exe) · [Portable ZIP](https://github.com/myunghyunj/nd2wsi-viewer/releases/download/v2.6.17_SLACS-module/nd2wsi-viewer-2.6.17_SLACS-module-windows-x64.zip) | [Release and checksums](https://github.com/myunghyunj/nd2wsi-viewer/releases/tag/v2.6.17_SLACS-module) |
 
-Run the per-user Setup installer (`nd2wsi-viewer-2.6.14_SLACS-module-windows-x64-setup.exe`, no administrator prompt) or extract the entire portable ZIP and open `nd2wsi-viewer.exe`. Keep `_internal` beside it.
+Run the per-user Setup installer (`nd2wsi-viewer-2.6.17_SLACS-module-windows-x64-setup.exe`, no administrator prompt) or extract the entire portable ZIP and open `nd2wsi-viewer.exe`. Keep `_internal` beside it.
 From 2.5.7 the extracted `nd2wsi-viewer` folder holds only `nd2wsi-viewer.exe`,
 `_internal` and `READ-ME.txt`. Licences, build provenance, the bundled WebView2
 runtime notice, and the SDPC decoder's LGPL notice and source information are in
