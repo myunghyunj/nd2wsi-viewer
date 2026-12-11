@@ -56,6 +56,7 @@ from .annotation_sidecars import (
     annotations_sidecar,
     confocal_annotations_sidecar,
     plate_annotations_sidecar,
+    source_basename,
 )
 from .annotation_workspace import AnnotationConflict, annotation_source, source_identity
 from .astromap_export import (
@@ -886,6 +887,8 @@ def make_handler(
                 ctype = (self.headers.get("Content-Type") or "").split(";")[0]
                 if ctype.strip().lower() != "application/json":
                     return self._error(415, "expected application/json")
+                if path == "/api/open/preflight":
+                    return self._open_preflight()
                 if path == "/api/open":
                     return self._open()
                 if path == "/api/close":
@@ -967,6 +970,28 @@ def make_handler(
                 {"ETag": etag}, cache="private, no-cache",
             )
 
+        def _open_preflight(self):
+            from .h_correction import initial_shading_eligibility
+
+            try:
+                data = self._body_json(limit=1_000_000)
+                if not isinstance(data, dict) or not isinstance(data.get("paths"), list):
+                    return self._error(400, 'expected {"paths": ["..."]}')
+                paths = data["paths"]
+                if not all(isinstance(item, str) for item in paths):
+                    return self._error(400, "paths must be a list of strings")
+                items = [
+                    initial_shading_eligibility(
+                        raw_path, window_session=registry.window_session
+                    )
+                    for raw_path in paths
+                ]
+                return self._json({"items": items})
+            except ConnectionError:
+                raise
+            except (ValueError, json.JSONDecodeError) as e:
+                return self._error(400, str(e))
+
         def _open(self):
             job = None
             path = None
@@ -983,6 +1008,12 @@ def make_handler(
                     if isinstance(raw_s, bool) or not isinstance(raw_s, int):
                         return self._error(400, "series must be an integer")
                     series_arg = int(raw_s)
+                shadow_correction = False
+                if isinstance(data, dict) and "shadow_correction" in data:
+                    raw_shadow = data["shadow_correction"]
+                    if type(raw_shadow) is not bool:
+                        return self._error(400, "shadow_correction must be a boolean")
+                    shadow_correction = raw_shadow
                 job = data.get("job") if isinstance(data, dict) else None
                 if job and not JOB_RE.match(str(job)):
                     job = None
@@ -995,10 +1026,12 @@ def make_handler(
                             job, state="converting", pct=int(min(1.0, frac) * 100)
                         )
 
+                open_kwargs: dict[str, Any] = {"on_progress": on_progress}
                 if has_series:
-                    sid = registry.open_path(path, on_progress=on_progress, series=series_arg)
-                else:
-                    sid = registry.open_path(path, on_progress=on_progress)
+                    open_kwargs["series"] = series_arg
+                if shadow_correction:
+                    open_kwargs["shadow_correction"] = True
+                sid = registry.open_path(path, **open_kwargs)
                 if job:
                     _job_update(job, state="done", pct=100)
             except ConnectionError:
@@ -1265,7 +1298,7 @@ def make_handler(
             series_count, series_index, series_list = _inspect_slide_series(st)
             return {
                 "source_identity": source_identity(annotation_source(st)),
-                "name": meta["source"],
+                "name": source_basename(meta["source"]),
                 **({"window": registry.window_session.as_dict()} if registry.window_session is not None else {}),
                 "width": lv0["width"],
                 "height": lv0["height"],

@@ -12,6 +12,7 @@ import shutil
 import tempfile
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -157,6 +158,12 @@ def _source_stamp(path: Path) -> tuple[int, int, int, int]:
     return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns
 
 
+def _estimate_duration_seconds(channels: int, height: int, width: int, targets: int) -> int:
+    pixels = height * width / (36599 * 22895)
+    seconds = pixels * (50.8 * channels / 4 + 9.7 + 112.8 * targets / 2)
+    return max(30, math.ceil(1.25 * seconds / 15) * 15)
+
+
 def _estimated_seconds(state: Any, method="h") -> int:
     """Approximate preflight duration from metadata, without reading pixels.
 
@@ -172,9 +179,214 @@ def _estimated_seconds(state: Any, method="h") -> int:
     mapping = _mapping([ch["label"] for ch in state.attrs["omero"]["channels"]], method)
     targets = sum(name in mapping for name in (
         _BFFREE_CHANNELS if method == "bffree" else _TARGET_CHANNELS))
-    pixels = height * width / (36599 * 22895)
-    seconds = pixels * (50.8 * channels / 4 + 9.7 + 112.8 * targets / 2)
-    return max(30, math.ceil(1.25 * seconds / 15) * 15)
+    return _estimate_duration_seconds(channels, height, width, targets)
+
+
+def _inspect_bffree_initial_metadata(
+    path: Path,
+    *,
+    selection: Any,
+    tile: int,
+) -> dict[str, Any]:
+    """Inspect ND2 metadata only for initial bffree Shading Correction."""
+    import nd2
+
+    from . import bffree_model
+    from .plate import is_plate_file
+    from .reader import is_source_backable
+
+    if is_plate_file(path):
+        raise UnsupportedCorrection(
+            "Plate/time-series files do not support initial pyramidal Shading Correction"
+        )
+    with nd2.ND2File(str(path)) as reader:
+        if getattr(reader, "is_legacy", False):
+            raise UnsupportedCorrection(
+                "Shading Correction requires a modern uncompressed ND2 file (legacy ND2 is unsupported)"
+            )
+        comp = getattr(reader.attributes, "compressionType", None)
+        if comp is not None and str(comp) != "none":
+            raise UnsupportedCorrection(
+                f"Shading Correction requires an uncompressed ND2 file (found {comp})"
+            )
+        sizes = dict(reader.sizes)
+        if bool(getattr(reader, "is_rgb", False)) or int(sizes.get("S", 1)) != 1:
+            raise UnsupportedCorrection("Shading Correction requires scalar channels")
+        if any(value != 1 for axis, value in sizes.items() if axis not in ("C", "Y", "X", "S")):
+            raise UnsupportedCorrection(
+                "Shading Correction currently supports a single stitched frame"
+            )
+        if int(reader.attributes.sequenceCount) != 1:
+            raise UnsupportedCorrection(
+                "Shading Correction currently supports a single stitched frame"
+            )
+        backable, why = is_source_backable(reader, selection)
+        if not backable:
+            raise UnsupportedCorrection(why or "Shading Correction requires a source-backed ND2")
+        dtype = np.dtype(reader.dtype)
+        if dtype not in (np.dtype("uint8"), np.dtype("uint16")):
+            raise UnsupportedCorrection(
+                "Shading Correction requires uint8 or uint16 native ND2 values"
+            )
+        h = int(sizes.get("Y", 0))
+        w = int(sizes.get("X", 0))
+        c = int(sizes.get("C", 1))
+        if max(h, w) <= tile:
+            raise UnsupportedCorrection("Image fits within a single tile")
+        h32 = -(-h // 32)
+        w32 = -(-w // 32)
+        if min(h, w) < 225 or h32 < 8 or w32 < 8:
+            raise UnsupportedCorrection("The native raster is too small for Shading Correction")
+        raw_channels = list(getattr(reader.metadata, "channels", None) or [])
+        if len(raw_channels) != c:
+            raise UnsupportedCorrection("Native pixels and channel metadata disagree")
+        names = [str(ch.channel.name) for ch in raw_channels]
+        mapping = _mapping(names, method="bffree")
+        workspace_bytes = len(mapping) * h32 * w32 * 4 + 16 * 1024**2
+        if workspace_bytes > _WORKSPACE_LIMIT:
+            raise UnsupportedCorrection(
+                "This acquisition exceeds the correction fitting workspace limit"
+            )
+        plan = bffree_model._workspace_plan((len(mapping), h32, w32))
+        if plan["estimated_peak_bytes"] + max(h, w) * 64 + h32 * 1024 > bffree_model.MAX_WORKING_BYTES:
+            raise UnsupportedCorrection(
+                "This acquisition exceeds the consensus fitting memory budget"
+            )
+        targets = sum(name in mapping for name in _BFFREE_CHANNELS)
+        estimated_seconds = _estimate_duration_seconds(c, h, w, targets)
+        return {
+            "sizes": sizes,
+            "dtype": dtype,
+            "channel_names": names,
+            "channel_mapping": mapping,
+            "c": c,
+            "h": h,
+            "w": w,
+            "h32": h32,
+            "w32": w32,
+            "workspace_bytes": workspace_bytes,
+            "estimated_seconds": estimated_seconds,
+        }
+
+
+def initial_shading_eligibility(
+    path: Path | str,
+    *,
+    selection: Any = None,
+    window_session: Any = None,
+) -> dict[str, Any]:
+    """Metadata-only preflight deciding if an uncached ND2 should offer initial Shading Correction."""
+    import os
+    import stat as stat_mod
+
+    from .cache import cache_container, newer_cache_format, resolve_existing_path
+    from .convert import auto_tile, existing_cache_store
+    from .platform_io import filesystem_path
+    from .reader import PlaneSelection
+    from .windows_fs import is_windows_name_surrogate_reparse
+
+    raw_str = "" if path is None else str(path)
+    expanded = Path(raw_str).expanduser() if raw_str.strip() else Path("")
+    resolved_str = raw_str
+    if raw_str.strip():
+        try:
+            resolved_path = expanded.resolve()
+            resolved_str = str(resolved_path)
+        except (OSError, RuntimeError, ValueError):
+            resolved_path = expanded
+            resolved_str = str(expanded)
+    else:
+        resolved_path = expanded
+    name = expanded.name or Path(resolved_str).name or raw_str
+
+    def _deny(reason: str) -> dict[str, Any]:
+        return {
+            "path": raw_str,
+            "resolved_path": resolved_str,
+            "name": name,
+            "eligible": False,
+            "estimated_seconds": None,
+            "reason": reason,
+        }
+
+    try:
+        if window_session is not None and getattr(window_session, "role", None) == "agent":
+            return _deny("Agent windows cannot create shared pyramidal caches")
+        if not raw_str.strip():
+            return _deny("Empty path")
+        if expanded.suffix.lower() != ".nd2":
+            return _deny("Initial Shading Correction is available only for .nd2 files")
+        lstat = os.lstat(filesystem_path(expanded))
+        if stat_mod.S_ISLNK(lstat.st_mode) or is_windows_name_surrogate_reparse(lstat):
+            return _deny("Shading Correction needs the original ND2 file, not a symlink")
+        if not stat_mod.S_ISREG(lstat.st_mode):
+            return _deny("Shading Correction needs a regular ND2 file")
+        sel = selection if selection is not None else PlaneSelection()
+        container = resolve_existing_path(cache_container(resolved_path, sel))
+        if newer_cache_format(container) is not None:
+            return _deny("A cache from a newer version already exists")
+        if existing_cache_store(resolved_path, sel, read_only=True) is not None:
+            return _deny("A pyramidal cache already exists")
+        tile = auto_tile(container)
+        meta = _inspect_bffree_initial_metadata(resolved_path, selection=sel, tile=tile)
+        return {
+            "path": raw_str,
+            "resolved_path": resolved_str,
+            "name": name,
+            "eligible": True,
+            "estimated_seconds": int(meta["estimated_seconds"]),
+            "reason": "",
+        }
+    except Exception as exc:
+        return _deny(str(exc) or type(exc).__name__)
+
+
+def _prepare_initial_bffree_raw32(
+    slide: Path,
+    selection: Any,
+    meta: dict[str, Any],
+    directory: Path,
+    before_stamp: tuple[int, int, int, int],
+    on_progress: Callable[[float], None] | None = None,
+) -> np.memmap:
+    """Compute bounded 32x32 native block means for bffree target channels."""
+    import nd2
+
+    from .reader import plane_view
+
+    c, h, w = int(meta["c"]), int(meta["h"]), int(meta["w"])
+    h32, w32 = int(meta["h32"]), int(meta["w32"])
+    dtype = np.dtype(meta["dtype"])
+    indices = sorted(meta["channel_mapping"].values())
+    raw32 = _new_map(directory / "raw32.npy", (len(indices), h32, w32))
+    try:
+        with nd2.ND2File(str(slide)) as reader:
+            view, _ = plane_view(reader, selection)
+            if tuple(view.shape) != (c, h, w) or np.dtype(view.dtype) != dtype:
+                raise RuntimeError(f"{slide.name} metadata changed during preparation")
+            for y in range(0, h, _BLOCK_ROWS):
+                if _source_stamp(slide) != before_stamp:
+                    raise RuntimeError(f"{slide.name} changed while building its cache")
+                y_end = min(y + _BLOCK_ROWS, h)
+                for x in range(0, w, _BLOCK_COLS):
+                    x_end = min(x + _BLOCK_COLS, w)
+                    for target, ci in enumerate(indices):
+                        if _source_stamp(slide) != before_stamp:
+                            raise RuntimeError(f"{slide.name} changed while building its cache")
+                        block = np.array(view[ci, y:y_end, x:x_end], copy=True)
+                        mean = _mean_blocks(block, 32)
+                        raw32[
+                            target,
+                            y // 32 : y // 32 + mean.shape[0],
+                            x // 32 : x // 32 + mean.shape[1],
+                        ] = mean
+                if on_progress is not None:
+                    on_progress(min(1.0, y_end / h))
+        raw32.flush()
+        return raw32
+    except BaseException:
+        _close_maps([raw32])
+        raise
 
 
 def _metadata_for_state(state: Any, method="h") -> dict:
@@ -504,6 +716,14 @@ class ShadingCorrectionController:
 
     def _start(self, operation, method="h"):
         self.status()  # Observe another window's committed cache first.
+        with self._lock:
+            lingering = (
+                self._thread
+                if (self._status["state"] not in _ACTIVE and self._thread and self._thread.is_alive())
+                else None
+            )
+        if lingering is not None and lingering is not threading.current_thread():
+            lingering.join(timeout=5.0)
         with self._lock:
             if self._closed:
                 raise ValueError("This slide's Shading Correction controller is closed")

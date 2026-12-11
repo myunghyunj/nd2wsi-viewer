@@ -20,6 +20,8 @@
 
 ## Recent updates
 
+- **2D quadrature phase-tracking Shading Correction (`2.6.16`).** Upgrade retrospective BF-free fluorescence Shading Correction (`FITC` / `CY3`) to a 2D quadrature harmonic + conservative dark-pedestal model (`BF_free_qhd_2d_affine/1`) with $C^2$ bicubic patch splines and `32`-pixel `sinc` deconvolution, removing 2D tile grids and stage-drifted seam bands across both X and Y axes while keeping `DAPI` / `BF` bit-identical and preserving read compatibility with existing `BF_free_consensus/1` `.nd2svs` caches. [2.6.16 release notes](docs/release-notes-2.6.16.md).
+- **Initial pyramidal cache Shading Correction prompt (`2.6.15`).** Prompt Yes/No before initial pyramidal cache generation on uncached eligible ND2 scans (both on the start screen and when adding tabs, and individually per eligible file when opening multiple files at once), automatically falling back to a regular pyramid if no valid pattern is detected (`unchanged`), **No** is selected, or the prompt is dismissed. [2.6.15 release notes](docs/release-notes-2.6.15.md).
 - **Reliable macOS SVG & file exports (`2.6.14`).** Keep large SVG, OME-TIFF, ND2, and Astromap downloads active while the macOS Save dialog stays open (preventing truncated SVG files and Adobe Illustrator `[STEX]` open errors), stage macOS downloads atomically so **Replace** overwrites existing exports cleanly, and pin `limnd2` `0.4.0` to its SHA-256-verified GitHub release wheel. [2.6.14 release notes](docs/release-notes-2.6.14.md).
 - **Quantitative TIFF corrections and reproducible views (`2.6.13`).** Open the correct channel metadata and pixel calibration for each OME-TIFF specimen, export native Astromap ROI measurements, and share named fields of view or comparison landmarks. Concurrent annotation edits now produce a recovery draft. [2.6.13 release notes](docs/release-notes-2.6.13.md).
 - **Faster direct-to-SQLite `.nd2svs` pyramid caching & sequential ND2 overview streaming (`2.6.12`):** write Zarr v2 metadata and Blosc-compressed tiles straight into a single staging `.nd2svs` SQLite container with bounded batching, coordinate accounting, and reopened `rowid`-ordered SHA-256 verification (cutting temporary staging disk usage by ~50%), and stream uncompressed interleaved ND2 planes sequentially during `overview=True` builds (**5.7×–6.9× faster** end-to-end overview caching and **~72–75% lower peak RSS** on 14–17 GiB four-channel exFAT scans on Apple silicon) with bit-identical pixels and full 2.6.10/2.6.11 cache compatibility. [2.6.12 release notes](docs/release-notes-2.6.12.md).
@@ -96,13 +98,17 @@ Click the **cloud** in the top toolbar to float the current fluorescence slide o
 
 ### Shading correction
 
-![Two fluorescence scans before and after shading correction](docs/shading-correction-current.png)
+![Fluorescence whole-slide scan before and after 2D shading correction](docs/shading-correction-current.png)
 
-*FITC, CY3 and DAPI composites. Each pair uses the same display settings before
-and after correction; DAPI is unchanged.*
+*FITC, CY3 and DAPI composite with the same display settings before and after
+correction; DAPI is unchanged.*
 
-Reduce grid-like shadows from uneven illumination on single-frame stitched **ND2** scans by learning the repeating tile pattern and adapting its strength across the image. Supported **FITC** and **CY3** channels are corrected from the slide's fluorescence while **BF** and **DAPI** remain unchanged. The corrected viewing cache can be reverted anytime with **Revoke**, and raw **ND2 / TIFF** exports and pixel readouts always retain original source values.
-[Method and validation limits](docs/shading-correction-validation.md).
+Reduce the grid of shadows left by uneven illumination in single-frame stitched
+**ND2** scans, along both tile directions. **FITC** and **CY3** are corrected; **BF**
+and **DAPI** stay untouched, and a channel without a visible pattern is left
+as is. Undo it anytime with **Revoke**; raw **ND2 / TIFF** exports and pixel
+readouts always keep the original values.
+[How it works and its limits](docs/shading-correction-validation.md).
 
 ## Your files stay local
 

@@ -1,0 +1,148 @@
+/* Initial pyramidal cache Shading Correction prompt; shares popover and button tokens. */
+#initial-shading-prompt {
+  box-sizing: border-box;
+  width: min(380px, calc(100vw - 32px));
+  max-width: calc(100vw - 32px);
+  margin: auto;
+  padding: 20px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--panel-radius);
+  color: var(--label);
+  background: var(--material-popover);
+  box-shadow: var(--material-popover-shadow);
+  -webkit-backdrop-filter: var(--material-popover-filter);
+  backdrop-filter: var(--material-popover-filter);
+  font: 12px/1.5 var(--font-text, "SF Pro Text", "SF Pro Display", -apple-system, BlinkMacSystemFont, "Helvetica Neue", "Segoe UI", sans-serif);
+  text-align: left;
+}
+#initial-shading-prompt::backdrop {
+  background: var(--material-scrim, rgba(0, 0, 0, .32));
+}
+:root.light #initial-shading-prompt::backdrop {
+  background: var(--material-scrim, rgba(0, 0, 0, .24));
+}
+#initial-shading-prompt [hidden] {
+  display: none !important;
+}
+.initial-shading-prompt-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.initial-shading-prompt-heading {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+#initial-shading-prompt-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--label);
+}
+#initial-shading-prompt-count {
+  flex: none;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--label-3);
+  font-variant-numeric: tabular-nums;
+}
+#initial-shading-prompt-close {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--label-2);
+  font-size: 17px;
+  line-height: 22px;
+  cursor: pointer;
+}
+#initial-shading-prompt-close:hover {
+  color: var(--label);
+  background: var(--material-control);
+}
+#initial-shading-prompt-close:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+#initial-shading-prompt-file {
+  margin: 0 0 10px;
+  padding: 7px 10px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--control-radius);
+  background: var(--material-inset);
+  color: var(--label);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+#initial-shading-prompt-body {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--label-2);
+  overflow-wrap: anywhere;
+}
+#initial-shading-prompt-estimate {
+  margin: 8px 0 0;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--label-2);
+}
+.initial-shading-prompt-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 18px;
+}
+.initial-shading-prompt-actions button {
+  font: inherit;
+  min-width: 72px;
+  min-height: var(--control-height);
+  padding: 4px 14px;
+  border-radius: var(--control-radius);
+  box-shadow: var(--control-shadow);
+  cursor: pointer;
+}
+.initial-shading-prompt-actions button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.initial-shading-prompt-actions button:disabled {
+  opacity: var(--control-disabled-opacity);
+  cursor: default;
+}
+#initial-shading-prompt-no {
+  border: 1px solid var(--control-edge);
+  background: var(--material-button);
+  color: var(--label);
+}
+#initial-shading-prompt-no:hover:not(:disabled) {
+  background: var(--material-button-hover);
+}
+#initial-shading-prompt-no:active:not(:disabled) {
+  background: var(--material-button-pressed);
+  box-shadow: none;
+}
+#initial-shading-prompt-yes {
+  border: 1px solid var(--primary-edge);
+  background: var(--primary-fill);
+  color: var(--primary-ink);
+  font-weight: 600;
+}
+#initial-shading-prompt-yes:hover:not(:disabled) {
+  background: var(--primary-hover);
+}
+#initial-shading-prompt-yes:active:not(:disabled) {
+  background: var(--primary-pressed);
+  box-shadow: none;
+}

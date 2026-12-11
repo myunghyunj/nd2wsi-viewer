@@ -42,7 +42,9 @@ def fitted(tmp_path_factory):
     before = raw.copy()
     folder = tmp_path_factory.mktemp("consensus")
     progress = []
-    model, result = bm.fit(raw, metadata(raw), folder / "model.npz", progress=progress.append)
+    model, result = bm.fit(
+        raw, metadata(raw), folder / "model.npz", progress=progress.append, algorithm="consensus"
+    )
     np.testing.assert_array_equal(raw, before)
     assert progress[0] == 0 and progress[-1] == 1 and progress == sorted(progress)
     yield model, result, folder
@@ -56,7 +58,7 @@ def test_port_matches_pinned_original_template_amplitude_native_gain_and_decisio
     assert result["config"]["parameters"] == reference["parameters"]
     for name, digest in reference["source_sha256"].items():
         assert result["config"]["research_source_sha256"][name] == digest
-    assert model.model_schema == bm.SCHEMA == "BF_free_consensus/1"
+    assert model.model_schema == bm.CONSENSUS_SCHEMA == "BF_free_consensus/1"
     assert set(model.data.files) == bm.FIELD_NAMES
     assert model.indices == [0, 2, 3] and model.enabled == [True, True, False]
     assert result["config"]["candidate_id"] == "consensus"
@@ -162,6 +164,7 @@ def test_forbidden_metadata_or_mapping_cannot_enter_estimation(tmp_path, monkeyp
     else:
         meta[change] = np.ones((4, 4))
     monkeypatch.setattr(bc, "fit_prediction", lambda *_a, **_k: pytest.fail("Invalid input reached fitting"))
+    monkeypatch.setattr(bm.qhd, "fit_qhd_prediction", lambda *_a, **_k: pytest.fail("Invalid input reached fitting"))
     with pytest.raises(ValueError):
         bm.fit(raw, meta, tmp_path / "bad.npz")
     assert not list(tmp_path.iterdir())
@@ -171,6 +174,9 @@ def test_memory_admission_precedes_pixel_estimation(tmp_path, monkeypatch):
     raw = np.broadcast_to(np.float32(1000), (1, 4096, 4096))
     meta = {"channel_mapping": {"FITC": 0}, "channel_names": ["FITC"], "sizes": {"Y": 131072, "X": 131072}}
     monkeypatch.setattr(bc, "fit_prediction", lambda *_a, **_k: pytest.fail("Oversized fit entered estimation"))
+    monkeypatch.setattr(
+        bm.qhd, "fit_qhd_prediction", lambda *_a, **_k: pytest.fail("Oversized fit entered estimation")
+    )
     with pytest.raises(bm.Unsupported, match="working_memory_budget_exceeded"):
         bm.fit(raw, meta, tmp_path / "too-large.npz")
 
@@ -198,7 +204,7 @@ def test_cancellation_reaches_optimizer_and_preserves_prior_files(tmp_path, monk
     path.with_suffix(".json").write_text("preserved provenance")
     raw = synthetic_raw()
     with pytest.raises(Cancelled):
-        bm.fit(raw, metadata(raw), path, check=check)
+        bm.fit(raw, metadata(raw), path, check=check, algorithm="consensus")
     assert path.read_bytes() == b"preserved model"
     assert path.with_suffix(".json").read_text() == "preserved provenance"
     assert sorted(p.name for p in tmp_path.iterdir()) == ["model.json", "model.npz"]

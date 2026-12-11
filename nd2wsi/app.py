@@ -192,7 +192,7 @@ _UPDATE_STATIC = Path(__file__).parent / "static"
 
 
 def _build_boot_html() -> str:
-    """Assemble the standalone entry page with shared window and update-card assets."""
+    """Assemble the standalone entry page with shared window, update-card, and prompt assets."""
     html = (_UPDATE_STATIC / "boot.html").read_text(encoding="utf-8").rstrip()
     html = html.replace(
         "</body></html>",
@@ -201,26 +201,41 @@ def _build_boot_html() -> str:
             for name in ("shortcut-router-v1.js", "window-controls-v1.js")
         ) + "</script></body></html>",
     )
+    css_names = ["materials-v1.css", "update-card-v1.css"]
+    if (_UPDATE_STATIC / "initial-shading-prompt-v1.css").is_file():
+        css_names.append("initial-shading-prompt-v1.css")
     html = html.replace(
         "</head>",
         "<style>" + "\n".join(
             (_UPDATE_STATIC / name).read_text(encoding="utf-8")
-            for name in ("materials-v1.css", "update-card-v1.css")
+            for name in css_names
         ) + "</style></head>",
     )
-    return html.replace(
-        "</body>",
+    injected_body = (
         (_UPDATE_STATIC / "update-card.html").read_text(encoding="utf-8")
         + "<script>"
         + (_UPDATE_STATIC / "update-card-v1.js").read_text(encoding="utf-8")
-        + "</script></body>",
+        + "</script>"
     )
+    prompt_html = _UPDATE_STATIC / "initial-shading-prompt.html"
+    prompt_js = _UPDATE_STATIC / "initial-shading-prompt-v1.js"
+    if prompt_html.is_file():
+        injected_body += prompt_html.read_text(encoding="utf-8")
+    if prompt_js.is_file():
+        injected_body += "<script>\n" + prompt_js.read_text(encoding="utf-8") + "\n</script>"
+    return html.replace("</body>", injected_body + "</body>")
 
 
 BOOT_HTML = _build_boot_html()
 
 
-def open_or_convert(nd2_path: Path, on_status=None, on_progress=None) -> Path:
+def open_or_convert(
+    nd2_path: Path,
+    on_status=None,
+    on_progress=None,
+    *,
+    shadow_correction: bool = False,
+) -> Path:
     """The path the server should open for this slide.
 
     SVS and SDPC already hold pyramids, so they can be served from the file
@@ -235,6 +250,8 @@ def open_or_convert(nd2_path: Path, on_status=None, on_progress=None) -> Path:
     from .sdpc import is_sdpc
     from .svs import is_svs
 
+    if type(shadow_correction) is not bool:
+        raise ValueError("shadow_correction must be a boolean")
     if nd2_path.suffix.lower() == SINGLE_FILE_SUFFIX:
         if on_status:
             on_status(f"opening {nd2_path.name} …")
@@ -253,7 +270,57 @@ def open_or_convert(nd2_path: Path, on_status=None, on_progress=None) -> Path:
         return nd2_path  # camera fields over time are served from the file
     if on_status:
         on_status(f"opening {nd2_path.name} …")
+    if shadow_correction:
+        return ensure_cache(
+            nd2_path,
+            on_progress=on_progress,
+            on_status=on_status,
+            shadow_correction=True,
+        )
     return ensure_cache(nd2_path, on_progress=on_progress)
+
+
+def _path_lookup_keys(raw: str | Path) -> tuple[str, ...]:
+    raw_str = str(raw)
+    keys = [raw_str]
+    try:
+        expanded = Path(raw).expanduser()
+        exp_str = str(expanded)
+        if exp_str not in keys:
+            keys.append(exp_str)
+        try:
+            res_str = str(expanded.resolve())
+            if res_str not in keys:
+                keys.append(res_str)
+        except (OSError, RuntimeError, ValueError):
+            pass
+    except (TypeError, ValueError):
+        pass
+    return tuple(keys)
+
+
+def _normalize_shadow_choices(shadow_choices) -> dict[str, bool]:
+    if not isinstance(shadow_choices, dict):
+        return {}
+    normalized: dict[str, bool] = {}
+    for key, val in shadow_choices.items():
+        if not isinstance(key, (str, Path)):
+            continue
+        enabled = type(val) is bool and val is True
+        for candidate in _path_lookup_keys(key):
+            normalized[candidate] = enabled
+    return normalized
+
+
+def _resolve_shadow_choice(path: Path, shadow_choices: dict[str, bool] | None) -> bool:
+    if not isinstance(shadow_choices, dict) or not shadow_choices:
+        return False
+    # Check resolved canonical path first, then expanded/raw forms.
+    for key in reversed(_path_lookup_keys(path)):
+        if key in shadow_choices:
+            val = shadow_choices[key]
+            return type(val) is bool and val is True
+    return False
 
 
 _PENDING_OPENS: list = []
@@ -620,6 +687,7 @@ class Api:
         self._handoff_source = None
         self._handoff_states = {}
         self._browser_benchmark_enabled = False
+        self._gui_smoke = False
         self._open_attempt_id = None
         self._fallback_consumed = False
         self._local_beta = os.environ.get("ND2WSI_DISABLE_UPDATES") == "1"
@@ -904,10 +972,12 @@ class Api:
         if self._window_session is None:
             return {"enabled": False, "role": "user", "id": None,
                     "new_window_supported": False,
+                    "gui_smoke": self._gui_smoke,
                     "agent_directive": "Use an isolated native Agent window for automation."}
         return {**self._window_session.as_dict(), "enabled": True, "pid": os.getpid(),
                 "new_window_default_role": "agent", "metal_opt_in_supported": sys.platform == "darwin",
-                "open_attempt_id": self._open_attempt_id, "fallback_consumed": self._fallback_consumed}
+                "open_attempt_id": self._open_attempt_id, "fallback_consumed": self._fallback_consumed,
+                "gui_smoke": self._gui_smoke}
 
     def pending(self) -> bool:
         return self._initial is not None
@@ -1133,12 +1203,65 @@ class Api:
             return owners[0]
         return webview.windows[0] if webview.windows else None
 
-    def open_slide(self):
-        import webview
+    def inspect_open_paths(self, paths) -> list[dict]:
+        """Metadata-only preflight for candidate paths before initial cache generation."""
+        from .h_correction import initial_shading_eligibility
 
-        if self._initial is not None:
+        if paths is None:
+            return []
+        if not isinstance(paths, (list, tuple)):
+            raise ValueError("paths must be a list of path strings")
+        results: list[dict] = []
+        for raw in paths:
+            if not isinstance(raw, (str, Path)):
+                raw_str = "" if raw is None else str(raw)
+                results.append(
+                    {
+                        "path": raw_str,
+                        "resolved_path": raw_str,
+                        "name": "",
+                        "eligible": False,
+                        "estimated_seconds": None,
+                        "reason": "Invalid path",
+                    }
+                )
+                continue
+            if self._gui_smoke:
+                keys = _path_lookup_keys(raw)
+                resolved_str = keys[-1] if keys else str(raw)
+                name = Path(raw).name or Path(resolved_str).name or str(raw)
+                results.append(
+                    {
+                        "path": str(raw),
+                        "resolved_path": resolved_str,
+                        "name": name,
+                        "eligible": False,
+                        "estimated_seconds": None,
+                        "reason": "Initial Shading Correction prompt is disabled during GUI smoke",
+                    }
+                )
+                continue
+            results.append(
+                initial_shading_eligibility(raw, window_session=self._window_session)
+            )
+        return results
+
+    def take_initial_paths(self) -> dict:
+        """Atomically consume any launch path and report whether interactive prompting applies."""
+        with self._open_lock:
             path, self._initial = self._initial, None
-        else:
+        is_agent = self._window_session is not None and self._window_session.role == "agent"
+        return {
+            "paths": [str(path)] if path is not None else [],
+            "prompt": not self._gui_smoke and not is_agent,
+        }
+
+    def open_slide(self):
+        with self._open_lock:
+            path, self._initial = self._initial, None
+        if path is None:
+            import webview
+
             window = self._dialog_window()
             picked = (
                 window.create_file_dialog(
@@ -1159,7 +1282,7 @@ class Api:
         """A file dropped onto the entry page."""
         return self.open_paths([path])
 
-    def open_paths(self, paths):
+    def open_paths(self, paths, shadow_choices=None):
         """Several slides at once, converted one by one."""
         self._status = ""
         good = []
@@ -1178,7 +1301,10 @@ class Api:
             _record_open(p, ok=False, error=self._status)
         if not good:
             return None
-        return self._launch_many(good)
+        normalized = _normalize_shadow_choices(shadow_choices)
+        if not normalized:
+            return self._launch_many(good)
+        return self._launch_many(good, shadow_choices=normalized)
 
     def pick_paths(self):
         """Native open dialog for the tab shell's '+' button (no convert)."""
@@ -1283,7 +1409,7 @@ class Api:
 
         return {"ok": True, "items": _list_recent_files_safe()}
 
-    def _open_registered(self, path: Path, note, frac) -> str:
+    def _open_registered(self, path: Path, note, frac, *, shadow_correction: bool = False) -> str:
         with self._translucent_lock:
             if self._translucent_owner_closed:
                 raise RuntimeError("The viewer window is closing")
@@ -1305,7 +1431,10 @@ class Api:
             server.registry.open_path(path, on_progress=frac)
             self._prepare_handoff()
             return _server_url(server)
-        store = open_or_convert(path, on_status=note, on_progress=frac)
+        if shadow_correction is True:
+            store = open_or_convert(path, on_status=note, on_progress=frac, shadow_correction=True)
+        else:
+            store = open_or_convert(path, on_status=note, on_progress=frac)
         with self._server_lock:
             with self._translucent_lock:
                 if self._translucent_owner_closed:
@@ -1328,9 +1457,10 @@ class Api:
         self._prepare_handoff()
         return url
 
-    def _launch_many(self, paths):
+    def _launch_many(self, paths, shadow_choices=None):
         url = None
         n = len(paths)
+        normalized_choices = _normalize_shadow_choices(shadow_choices)
         for i, p in enumerate(paths):
             tag = f" ({i + 1} of {n})" if n > 1 else ""
 
@@ -1348,7 +1478,10 @@ class Api:
             try:
                 # a plate file skips conversion; the bar stays up while the
                 # registry opens it, which reads a few frames for its window
-                url = self._open_registered(p, note, frac)
+                if _resolve_shadow_choice(p, normalized_choices):
+                    url = self._open_registered(p, note, frac, shadow_correction=True)
+                else:
+                    url = self._open_registered(p, note, frac)
                 _record_open(p, began, ok=True)
             except Exception as e:
                 self._status = f"could not open {p.name}: {e}"
@@ -1680,6 +1813,9 @@ def _main(args) -> int:
             api._fallback_consumed = args.fallback_consumed
         else:
             api, window = create_app_window(initial)
+        api._gui_smoke = bool(
+            args.gui_smoke or args.browser_replay_report or args.handoff_check_report
+        )
         if args.handoff_state:
             if sys.platform != "darwin" or initial is None:
                 raise ValueError("Display handoff requires a macOS source opening")

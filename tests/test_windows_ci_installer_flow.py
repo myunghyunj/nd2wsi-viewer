@@ -1015,3 +1015,21 @@ def test_win32_window_scale_cached_pre1607_system_dpi_fallback(monkeypatch: pyte
         tw._win32_has_per_window_dpi.cache_clear()
         tw._win32_system_dpi_scale.cache_clear()
 
+
+
+def test_maintenance_page_routes_and_confirms_removal():
+    nsi = (ROOT / "packaging/windows-installer.nsi").read_text(encoding="utf-8")
+    assert nsi.index("MUI_PAGE_WELCOME") < nsi.index("Page custom MaintenancePage MaintenanceLeave") < nsi.index("MUI_PAGE_COMPONENTS")
+    page = nsi.split("Function MaintenancePage\n")[1].split("FunctionEnd")[0]
+    for choice in ("Install nd2wsi-viewer", "Upgrade to nd2wsi-viewer", "Reinstall nd2wsi-viewer", "Remove nd2wsi-viewer"):
+        assert choice in page
+    assert 'ReadRegStr $MaintenanceFolder HKCU' in page
+    assert "Call CheckOwnedDirectory" in page
+    leave = nsi.split("Function MaintenanceLeave\n")[1].split("FunctionEnd")[0]
+    launch = leave.index(r"""Exec '"$INSTDIR\Uninstall.exe"'""")
+    for check in ("Call CheckInstallDirectory", "Call RequireAppClosed", "ProductId", "CloseHandle", "BST_CHECKED"):
+        assert leave.index(check) < launch
+    assert "/S" not in leave and "UninstallString" not in leave
+    assert "MUI_UNPAGE_CONFIRM" in nsi
+    upgrade = nsi.split('Section "${APP_DISPLAY_NAME} (required)"')[1].split("SectionEnd")[0]
+    assert upgrade.index("A newer version is already installed") < upgrade.index("prev-uninstall.exe")

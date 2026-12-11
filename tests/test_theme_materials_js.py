@@ -31,6 +31,7 @@ SURFACES = {
         "toast": ["#shell-toast"],
     },
     "update-card-v1.css": {"popover": ["#update-notice"]},
+    "initial-shading-prompt-v1.css": {"popover": ["#initial-shading-prompt"]},
 }
 
 SETUP = r"""

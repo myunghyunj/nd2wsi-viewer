@@ -18,6 +18,7 @@ qa/*
 !qa/check_native_translucent.py
 !qa/check_native_tracing_keys.py
 !qa/check_native_update_close.py
+!qa/check_native_initial_shading.py
 !qa/launch_mac_beta.command
 !qa/prepare_beta_fixtures.py
 !qa/package_mac_beta.py

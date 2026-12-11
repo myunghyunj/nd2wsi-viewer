@@ -435,6 +435,7 @@ def test_measurements_csv_download_uses_original_pixels_and_all_channels():
     root = Corrected({"0": np.zeros_like(original)})
     root.raw_level0 = original
     st = make_state(width=6, height=4, root=root)
+    st.attrs["nd2wsi"]["source"] = r"C:\private-study\example.nd2"
     st.attrs["nd2wsi"].update(pixel_size_um=[0.5, 0.3], dtype="float32")
     st.attrs["nd2wsi"]["levels"][0]["downsample"] = 1
     st.manifest["h_correction"] = {"applied": True}
@@ -450,6 +451,7 @@ def test_measurements_csv_download_uses_original_pixels_and_all_channels():
             assert response.headers.get_content_type() == "text/csv"
             rows = list(csv.DictReader(io.StringIO(response.read().decode("utf-8-sig"))))
     assert len(rows) == 3
+    assert all(row["source"] == "example.nd2" for row in rows)
     assert [row["channel"] for row in rows] == ["R", "G", "B"]
     for channel, row in enumerate(rows):
         assert row["note"] == "sample, 1" and row["roi"] == "3"

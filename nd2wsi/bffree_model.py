@@ -1,8 +1,9 @@
-"""Consensus fitting with read compatibility for the prior x/h1 model.
+"""Adopted 2D QHD BF-free shading fitting with read compatibility for prior models.
 
 Only FITC/CY3/DAPI mean-bin arrays enter estimation; DAPI and BF application
-remain identity. The legacy x/h1 fitter lives in tests/legacy_bffree_fitter.py;
-only its reader (LegacyModel) ships.
+remain identity. Previously saved ``BF_free_consensus/1``,
+``BF_free_consensus_rank1/1``, and ``BF_free_periodic_x1/1`` archives remain
+readable without rewrite.
 """
 from __future__ import annotations
 
@@ -16,6 +17,8 @@ from pathlib import Path
 import numpy as np
 
 from . import bffree_consensus as consensus
+from . import bffree_qhd as qhd
+from .bffree_serialization import QHD_2D_AFFINE_SCHEMA
 
 LEGACY_SCHEMA = "BF_free_periodic_x1/1"
 LEGACY_FIELD_NAMES = frozenset(("model_schema", "channel_indices", "enabled", "gain_x",
@@ -214,10 +217,13 @@ def _workspace_plan(shape):
             "channel_order": "one target channel at a time", "input_maps_excluded": True}
 
 
-# Public route: new fits use consensus; archived x/h1 gains remain readable.
-SCHEMA = consensus.SCHEMA
+# Public route: new fits use qhd_2d_affine (BF_free_qhd_2d_affine/1);
+# archived consensus (BF_free_consensus/1, BF_free_consensus_rank1/1) and
+# legacy x/h1 (BF_free_periodic_x1/1) models remain readable without rewrite.
+SCHEMA = QHD_2D_AFFINE_SCHEMA
+CONSENSUS_SCHEMA = consensus.SCHEMA
 SUPPORTED_SCHEMAS = consensus.SUPPORTED_SCHEMAS
-FIELD_NAMES = consensus.FIELD_NAMES
+FIELD_NAMES = qhd.FIELD_NAMES
 
 
 class Model:
@@ -241,68 +247,106 @@ class Model:
         if names == {name + ".npy" for name in LEGACY_FIELD_NAMES}:
             return LegacyModel(path)
         if names == {name + ".npy" for name in FIELD_NAMES}:
+            schema_value = None
+            try:
+                with np.load(path, allow_pickle=False) as probe:
+                    raw_schema = probe["model_schema"]
+                    if raw_schema.shape == () and raw_schema.dtype.kind == "U":
+                        schema_value = str(raw_schema.item())
+            finally:
+                if position is not None:
+                    path.seek(position)
+            if schema_value == QHD_2D_AFFINE_SCHEMA:
+                return qhd.QhdModel(path, max_model_bytes=MAX_MODEL_BYTES)
             return consensus.Model(path, max_model_bytes=MAX_MODEL_BYTES)
         raise ValueError("Unsupported BF-free model archive")
 
 
-def fit(raw32, metadata, output, *, check=lambda: None, progress=lambda _fraction: None):
-    """Fit the frozen fluorescence-only consensus procedure.
+def fit(
+    raw32,
+    metadata,
+    output,
+    *,
+    check=lambda: None,
+    progress=lambda _fraction: None,
+    algorithm: str = "qhd_2d_affine",
+):
+    """Fit the adopted fluorescence-only BF-free 2D QHD shading procedure.
 
     `raw32` contains actual 32x32 means sorted by original channel index.
     Source/selection fingerprints remain the caller's transaction boundary;
     metadata cannot carry BF-derived support, geometry or acquisition priors.
     """
+    if algorithm not in ("qhd_2d_affine", "consensus"):
+        raise ValueError(f"Unknown BF-free shading algorithm: {algorithm!r}")
     check()
     native, pairs = _input_contract(raw32, metadata)
     memory = _workspace_plan(raw32.shape)
-    # Original template admission evaluates a bounded 1-D native axis. The
-    # additional reserve also covers compact JSON/lattice serialization.
     memory["estimated_peak_bytes"] += max(native) * 64 + raw32.shape[-2] * 1024
-    memory["channel_order"] = "all fluorescence profiles, then one target amplitude lattice at a time"
+    memory["channel_order"] = (
+        "all fluorescence profiles, then one target 2D quadrature spline lattice at a time"
+        if algorithm == "qhd_2d_affine"
+        else "all fluorescence profiles, then one target amplitude lattice at a time"
+    )
     if memory["estimated_peak_bytes"] > MAX_WORKING_BYTES:
-        raise Unsupported("working_memory_budget_exceeded: consensus fitting workspace exceeds 1 GiB")
+        raise Unsupported("working_memory_budget_exceeded: BF-free fitting workspace exceeds 1 GiB")
     output = Path(output)
     if output.suffix.lower() != ".npz":
         raise ValueError("BF-free model output must have an .npz suffix")
     progress(0.)
     names = [name for _, name in pairs]
-    prediction = consensus.fit_prediction(raw32, names, native, check=check, progress=progress)
+
+    if algorithm == "consensus":
+        target_schema = CONSENSUS_SCHEMA
+        prediction = consensus.fit_prediction(raw32, names, native, check=check, progress=progress)
+        config_obj = consensus.frozen_config()
+    else:
+        target_schema = QHD_2D_AFFINE_SCHEMA
+        prediction = qhd.fit_qhd_prediction(raw32, names, native, check=check, progress=progress)
+        config_obj = qhd.frozen_qhd_config(target_schema)
+
     selected, enabled = [], []
     for row, ((index, name), rec) in enumerate(zip(pairs, prediction["channel_models"])):
         applied = bool(rec["applied"])
         enabled.append(applied)
         field = rec["model"]
-        if applied:
-            amplitude_max = float(np.max(field["joint_amplitude_nodes"]))
-            bounds = [1 + amplitude_max * float(min(field["template_values"])),
-                      1 + amplitude_max * float(max(field["template_values"]))]
-        else:
-            bounds = [1., 1.]
-        selected.append({"channel": name, "channel_index": index, "input_row": row,
-            "model": "consensus" if applied else None,
-            "outcome": "fitted" if applied else "unchanged", "enabled": applied,
-            "reason": "DAPI_identity_policy" if name == "DAPI" else (rec["template_reason"] or rec["reason"]),
-            "axes": [] if field is None else [{"axis": field["axis"], "status": rec["status"],
+        if algorithm == "consensus":
+            if applied:
+                amplitude_max = float(np.max(field["joint_amplitude_nodes"]))
+                bounds = [1 + amplitude_max * float(min(field["template_values"])),
+                          1 + amplitude_max * float(max(field["template_values"]))]
+            else:
+                bounds = [1., 1.]
+            axes_summary = [] if field is None else [{"axis": field["axis"], "status": rec["status"],
                 "period_native_pixels": field["period_native_pixels"],
                 "frequency_cycles_per_native_pixel": field["frequency_cycles_per_native_pixel"],
-                "supported_harmonics": field["supported_harmonics"]}],
+                "supported_harmonics": field["supported_harmonics"]}]
+        else:
+            bounds = list(rec.get("gain_bounds", [1.0, 1.0])) if applied else [1.0, 1.0]
+            axes_summary = list(rec.get("axes_summary", []))
+        selected.append({"channel": name, "channel_index": index, "input_row": row,
+            "model": algorithm if applied else None,
+            "outcome": "fitted" if applied else "unchanged", "enabled": applied,
+            "reason": "DAPI_identity_policy" if name == "DAPI" else (rec["template_reason"] or rec["reason"]),
+            "axes": axes_summary,
             "gain_min": bounds[0], "gain_max": bounds[1]})
-    result = {"schema": SCHEMA, "experimental": False, "production_eligible": True,
+    result = {"schema": target_schema, "algorithm": algorithm,
+        "experimental": False, "production_eligible": True,
         "uses_bf": False, "BF_modified": False, "DAPI_modified": False,
-        "temporal_normalization": False, "config": consensus.frozen_config(), "selected": selected,
+        "temporal_normalization": False, "config": config_obj, "selected": selected,
         "target_channels": names, "supported_channel_axis_count": sum(enabled),
         "working_memory": memory, "native_shape_yx": list(native), "input_shape_cyx": list(raw32.shape),
-        "abstention_policy": "Own-channel template acceptance; unsupported channels and DAPI stay identity",
+        "abstention_policy": "Own-channel periodic acceptance; unsupported channels and DAPI stay identity",
         "limitation": "Within-acquisition periodic consistency cannot distinguish illumination from repeating specimen structures; biological preservation is not established by this fit."}
     prediction_text = json.dumps(prediction, separators=(",", ":"), allow_nan=False)
     payload = json.dumps(result, indent=2, allow_nan=False) + "\n"
     if len(prediction_text) * 4 + 4096 > MAX_MODEL_BYTES:
-        raise Unsupported("model_storage_budget_exceeded: consensus model exceeds 32 MiB")
+        raise Unsupported("model_storage_budget_exceeded: BF-free model exceeds 32 MiB")
     check()
     output.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix=".bffree-consensus-model-", dir=output.parent) as folder:
+    with tempfile.TemporaryDirectory(prefix=".bffree-model-", dir=output.parent) as folder:
         staged = Path(folder) / "model.npz"
-        np.savez_compressed(staged, model_schema=np.asarray(SCHEMA),
+        np.savez_compressed(staged, model_schema=np.asarray(target_schema),
             channel_indices=np.asarray([index for index, _ in pairs], dtype=np.int64),
             channel_names=np.asarray(names), enabled=np.asarray(enabled, dtype=bool),
             native_shape_yx=np.asarray(native, dtype=np.int64),

@@ -1,40 +1,41 @@
 {
-  "schema": "readme-shading-explicit-7-pair/1",
-  "source_selection": "Exactly the two user-requested source ND2 files, in requested order: 7.nd2 then 7-1.nd2. No other acquisitions.",
-  "layout": "2 acquisition rows by 2 Before/After columns. FITC/CY3/DAPI fluorescence composite, no BF context panel.",
-  "application_run_id": "nd2-shading-readme-7-pair-w7b4wekd",
-  "method": "Current nd2wsi.bffree_model.fit consensus method, fitted independently from each source actual 32x32 mean bins. No model or display settings transferred from previous acquisitions.",
-  "display": "Native pixels corrected with the current model then reduced to float32 1/8 means. RAW-derived current app auto_window settings computed once per fluorescence channel on RAW32; gamma 1 and source colors fixed before/after. Full physical extent retained.",
-  "scientific_scope": "New illustrative applications, not independent accepted biological validation. No previous benchmark measurements transferred.",
+  "schema": "readme-shading-qhd-2d/1",
+  "layout": "1 acquisition row (Slide 1) by 2 Before/After columns. FITC/CY3/DAPI fluorescence composite, no BF context panel.",
+  "method": "Adopted nd2wsi v2.6.16 BF-free 2D Quadrature Harmonic + Dark Pedestal model (BF_free_qhd_2d_affine/1), fitted independently on actual 32x32 fluorescence block means (short partial edge bins excluded during fitting). Benchmarked head-to-head against legacy v2.6.15 1D Consensus (BF_free_consensus/1).",
+  "display": "100% of native Level-0 pixels corrected per channel then reduced to exact 8x8 float32 means. Identical fixed saved LUT limits, gammas, source RGB channel colors, and full physical extent across Before and After.",
+  "scientific_scope": "Illustrative application and quantitative whole-slide periodic-artifact benchmark across three anonymized stitched fluorescence ND2 acquisitions; not independent biological ground-truth validation.",
   "limitations": [
-    "Periodic consistency cannot establish that removed patterns are optical shading rather than repeating specimen structure.",
-    "DAPI is identity by design; unsupported FITC/CY3 channels remain identity.",
-    "Original ND2 identity uses size, mtime and sampled quick hash, not a full-file cryptographic hash.",
-    "Display LUTs are newly computed illustration choices, not manual accepted settings."
+    "Within-acquisition periodic consistency cannot establish that removed patterns are optical shading rather than repeating specimen structure.",
+    "DAPI and BF remain exact identity by design; unsupported FITC/CY3 channels abstain and remain identity.",
+    "Original ND2 identity uses file size and sampled quick_sha256, not a full-file cryptographic hash.",
+    "Display LUTs are fixed per slide identically across Before and After for visual comparison."
   ],
-  "originals_and_user_state": "Original ND2, existing cache, manual LUT and annotations are not modified. Application artifacts are isolated outside the source directory.",
+  "originals_and_user_state": "Original ND2 sources, existing .nd2svs caches, saved LUTs, and annotations were never modified (pre/post os.stat verified unchanged across 61 watched files).",
+  "DAPI_exact_identity": true,
+  "BF_exact_identity": true,
+  "source_and_existing_cache_unchanged": true,
+  "visible_acquisition_labels": false,
   "sources": [
     {
-      "source_name": "7.nd2",
-      "source_path_relative_to_volume_workspace": "ExM-SLACS/261012_ExM_IS/raw nd2/7.nd2",
+      "slide_id": "Slide 1",
+      "included_in_readme_figure_row": 1,
       "source_fingerprint": {
-        "name": "7.nd2",
-        "size": 6703714304,
-        "mtime_ns": 1791958802000000000,
-        "quick_sha256": "68e99be7cc8e1a31f60c89250608356461e6fb3efa11d2a8e0bcf3dae317b599"
+        "size": 7811977216,
+        "quick_sha256": "e1eba118027138b315d855acda00706fd8639d3c780ca8322a560038a28fd498"
       },
       "selection": {
         "T": 0,
         "P": 0,
         "Z": 0
       },
+      "dtype": "uint16",
       "native_shape_yx": [
-        22895,
-        36599
+        22520,
+        43360
       ],
       "display_shape_yx": [
-        2862,
-        4575
+        2815,
+        5420
       ],
       "display_channels": [
         "FITC",
@@ -42,8 +43,8 @@
         "DAPI"
       ],
       "original_channel_order": [
-        "FITC",
         "CY3",
+        "FITC",
         "DAPI",
         "BF"
       ],
@@ -68,44 +69,62 @@
         ]
       },
       "fixed_display_limits": {
-        "FITC": {
-          "minimum": 2701.5617314453125,
-          "maximum": 25945.990185546874,
-          "gamma": 1
-        },
         "CY3": {
-          "minimum": 1823.690049328804,
-          "maximum": 2539.084638671875,
-          "gamma": 1
+          "minimum": 1128.2046649575223,
+          "maximum": 2294.8165587833205,
+          "gamma": 0.6087453852161718
+        },
+        "FITC": {
+          "minimum": 9449.640792541504,
+          "maximum": 14831.002726856497,
+          "gamma": 1.0
         },
         "DAPI": {
-          "minimum": 342.14134615063625,
-          "maximum": 1689.0720263671851,
-          "gamma": 1
+          "minimum": 201.50900878906168,
+          "maximum": 1020.0282538601355,
+          "gamma": 0.8093607187733395
         }
       },
-      "display_lut_origin": "New illustration display settings: current nd2wsi.contrast.auto_window applied once to each RAW32 channel, dtype uint16, background_mode true, RGB false; gamma 1. Identical fixed limits before/after; not manual accepted LUTs.",
+      "raw32_auto_window_reference": {
+        "CY3": {
+          "minimum": 1005.111020050049,
+          "maximum": 2074.6137500000004,
+          "gamma": 1.0
+        },
+        "FITC": {
+          "minimum": 9989.396766929629,
+          "maximum": 14016.890537109379,
+          "gamma": 1.0
+        },
+        "DAPI": {
+          "minimum": 201.491725921632,
+          "maximum": 1130.6900146484447,
+          "gamma": 1.0
+        }
+      },
+      "display_lut_origin": "User-saved nd2wsi-viewer LUT settings applied identically to Before and After via nd2wsi.render.composite; full physical extent retained.",
       "same_lut_and_physical_extent_before_after": true,
       "scale_bar": {
         "length_um": 2000,
-        "native_length_x_pixels": 3028.6199067423213,
+        "native_length_x_pixels": 3029.0180105939544,
         "pixel_size_um_yx": [
-          0.660366788036886,
-          0.660366788036886
+          0.660279996026773,
+          0.660279996026773
         ],
         "axes_calibrated_xy": true,
         "origin": "Original ND2 public metadata"
       },
       "model": {
-        "path_relative_to_application_run": "7/model.npz",
-        "sha256": "8a1ab078ad7612969307ced47fc59711135769d3edec5f210c5181ddeb575a85",
-        "schema": "BF_free_consensus/1",
+        "schema": "BF_free_qhd_2d_affine/1",
+        "algorithm": "qhd_2d_affine",
+        "npz_sha256": "811b9f29e70e7c54cd7ec415efe30bdafd08dd02c724ef4643710b0c9b916958",
+        "json_sha256": "8ced22a86d4d18888dc0ccc4909281cbf424c0ce9e08865836d716983aaa6398",
         "selected": [
           {
-            "channel": "FITC",
+            "channel": "CY3",
             "channel_index": 0,
             "input_row": 0,
-            "model": "consensus",
+            "model": "qhd_2d_affine",
             "outcome": "fitted",
             "enabled": true,
             "reason": null,
@@ -113,36 +132,21 @@
               {
                 "axis": "x",
                 "status": "accepted",
-                "period_native_pixels": 1921.5081747662555,
-                "frequency_cycles_per_native_pixel": 0.0005204245358579577,
+                "period_native_pixels": 1803.3005628033675,
+                "frequency_cycles_per_native_pixel": 0.0005545387278343795,
                 "supported_harmonics": [
                   1,
                   2,
                   3,
                   4,
-                  5,
-                  6,
-                  7
+                  5
                 ]
-              }
-            ],
-            "gain_min": 0.8232103205028259,
-            "gain_max": 1.0717911798538038
-          },
-          {
-            "channel": "CY3",
-            "channel_index": 1,
-            "input_row": 1,
-            "model": "consensus",
-            "outcome": "fitted",
-            "enabled": true,
-            "reason": null,
-            "axes": [
+              },
               {
-                "axis": "x",
+                "axis": "y",
                 "status": "accepted",
-                "period_native_pixels": 1921.6202466598186,
-                "frequency_cycles_per_native_pixel": 0.0005203941838863381,
+                "period_native_pixels": 1704.8291170310692,
+                "frequency_cycles_per_native_pixel": 0.0005865690525872076,
                 "supported_harmonics": [
                   1,
                   2,
@@ -153,8 +157,55 @@
                 ]
               }
             ],
-            "gain_min": 0.8403120042712751,
-            "gain_max": 1.0641125257656343
+            "dark_offset": 0.0,
+            "cross_mode_count": 2,
+            "gain_min": 0.6779965162277222,
+            "gain_max": 2.0
+          },
+          {
+            "channel": "FITC",
+            "channel_index": 1,
+            "input_row": 1,
+            "model": "qhd_2d_affine",
+            "outcome": "fitted",
+            "enabled": true,
+            "reason": null,
+            "axes": [
+              {
+                "axis": "x",
+                "status": "accepted",
+                "period_native_pixels": 1800.2686475514388,
+                "frequency_cycles_per_native_pixel": 0.0005554726520178579,
+                "supported_harmonics": [
+                  1,
+                  2,
+                  3,
+                  4,
+                  5,
+                  6,
+                  7,
+                  8
+                ]
+              },
+              {
+                "axis": "y",
+                "status": "accepted",
+                "period_native_pixels": 1701.357782928297,
+                "frequency_cycles_per_native_pixel": 0.0005877658479798688,
+                "supported_harmonics": [
+                  1,
+                  2,
+                  3,
+                  4,
+                  5,
+                  6
+                ]
+              }
+            ],
+            "dark_offset": 0.0,
+            "cross_mode_count": 2,
+            "gain_min": 0.7522211670875549,
+            "gain_max": 1.877269983291626
           },
           {
             "channel": "DAPI",
@@ -164,12 +215,410 @@
             "outcome": "unchanged",
             "enabled": false,
             "reason": "DAPI_identity_policy",
+            "axes": [],
+            "dark_offset": 0.0,
+            "cross_mode_count": 0,
+            "gain_min": 1.0,
+            "gain_max": 1.0
+          }
+        ],
+        "configuration": {
+          "family": "qhd_2d_affine",
+          "candidate_id": "qhd_2d_affine",
+          "display_name": "2D Quadrature Harmonic + Pedestal",
+          "port_version": 1,
+          "downsample": 32,
+          "gain_bounds": [
+            0.5,
+            2.0
+          ],
+          "dapi_policy": "exact_identity",
+          "bf_policy": "never_read",
+          "restoration_formula": "raw / G when dark_offset == 0 else max(dark_offset + (raw - dark_offset) / G, 0) on raw > 0"
+        }
+      },
+      "native_corrected_pixel_count": {
+        "FITC": 976467200,
+        "CY3": 976467200,
+        "DAPI": 0,
+        "BF": 0
+      },
+      "DAPI_exact_identity": true,
+      "BF_exact_identity": true,
+      "source_and_existing_cache_unchanged": true,
+      "new_independent_source_specific_fit": true,
+      "timings_s": {
+        "prep_32x32_s": 44.248,
+        "fit_s_qhd": 4.112,
+        "fit_s_consensus": 3.603,
+        "apply_native_s_qhd_total": 99.74,
+        "apply_native_s_consensus_total": 26.634
+      },
+      "metrics": {
+        "FITC": {
+          "v2.6.15_consensus": {
+            "fit_s": 3.603,
+            "apply_native_s": 11.816,
+            "gain_bounds": [
+              0.8730468258255814,
+              1.1396822682938847
+            ],
+            "signal_sum_ratio": 1.0008238005121197,
+            "grad_corr_vs_raw": 0.997829851822123,
+            "fft_2d": {
+              "total": {
+                "raw_power": 161569.03168625126,
+                "post_power": 118635.11977840087,
+                "remaining_ratio": 0.7342689285207628,
+                "reduction_pct": 26.573107147923725,
+                "suppression_db": 1.3414484910048494
+              },
+              "x": {
+                "raw_power": 55637.04544463684,
+                "post_power": 6748.070010155661,
+                "remaining_ratio": 0.12128735370878946,
+                "reduction_pct": 87.87126462912104,
+                "suppression_db": 9.161844794368747
+              },
+              "y": {
+                "raw_power": 79711.37649459144,
+                "post_power": 83364.4363985945,
+                "remaining_ratio": 1.0458285888997403,
+                "reduction_pct": -4.582858889974029,
+                "suppression_db": -0.19460509583612562
+              },
+              "cross": {
+                "raw_power": 26220.609747022958,
+                "post_power": 28522.613369650717,
+                "remaining_ratio": 1.0877936724140873,
+                "reduction_pct": -8.779367241408732,
+                "suppression_db": -0.3654652823936726
+              }
+            },
+            "mean_tile": {
+              "rms_pct": 8.690762553559656,
+              "p2p_pct": 42.29642829909415,
+              "p2p_x_pct": 6.82092102112137,
+              "p2p_y_pct": 21.857585733872906,
+              "seam_jump_x_pct": 1.7987376365546264,
+              "seam_jump_y_pct": 6.9853614897885485,
+              "seam_jump_max_1d_pct": 6.9853614897885485,
+              "step_2d_max_pct": 11.13936299095902,
+              "rms_reduction_pct": 14.903029865435302,
+              "p2p_reduction_pct": 5.478193044687107,
+              "seam_jump_max_1d_reduction_pct": -1.9785299782502097,
+              "step_2d_max_reduction_pct": -6.935640585042235
+            }
+          },
+          "v2.6.16_qhd_2d_affine": {
+            "fit_s": 4.112,
+            "apply_native_s": 49.8,
+            "dark_offset": 0.0,
+            "gain_bounds": [
+              0.7522211670875549,
+              1.877269983291626
+            ],
+            "signal_sum_ratio": 0.9999857209158531,
+            "grad_corr_vs_raw": 0.9953840411575975,
+            "fft_2d": {
+              "total": {
+                "raw_power": 161569.03168625126,
+                "post_power": 11098.620321675835,
+                "remaining_ratio": 0.06869274517426148,
+                "reduction_pct": 93.13072548257385,
+                "suppression_db": 11.630891275279042
+              },
+              "x": {
+                "raw_power": 55637.04544463684,
+                "post_power": 1502.6916438417059,
+                "remaining_ratio": 0.02700883254731778,
+                "reduction_pct": 97.29911674526822,
+                "suppression_db": 15.684941877198245
+              },
+              "y": {
+                "raw_power": 79711.37649459144,
+                "post_power": 1436.2744257284867,
+                "remaining_ratio": 0.018018437127678262,
+                "reduction_pct": 98.19815628723218,
+                "suppression_db": 17.44282881295955
+              },
+              "cross": {
+                "raw_power": 26220.609747022958,
+                "post_power": 8159.654252105642,
+                "remaining_ratio": 0.31119239143674277,
+                "reduction_pct": 68.88076085632574,
+                "suppression_db": 5.069710299260272
+              }
+            },
+            "mean_tile": {
+              "rms_pct": 2.627832167008335,
+              "p2p_pct": 19.984932409287637,
+              "p2p_x_pct": 3.4305254074956006,
+              "p2p_y_pct": 8.205855217013099,
+              "seam_jump_x_pct": 2.0549656565747996,
+              "seam_jump_y_pct": 4.474799111948107,
+              "seam_jump_max_1d_pct": 4.474799111948107,
+              "step_2d_max_pct": 7.784148415844589,
+              "rms_reduction_pct": 74.26916751476959,
+              "p2p_reduction_pct": 55.33873664585247,
+              "seam_jump_max_1d_reduction_pct": 34.67289616270654,
+              "step_2d_max_reduction_pct": 25.273743396908653
+            }
+          },
+          "raw_mean_tile": {
+            "rms_pct": 10.212775542791789,
+            "p2p_pct": 44.74779911802855,
+            "p2p_x_pct": 18.131283899541465,
+            "p2p_y_pct": 21.35665291998877,
+            "seam_jump_x_pct": 3.665336399080371,
+            "seam_jump_y_pct": 6.84983544210568,
+            "seam_jump_max_1d_pct": 6.84983544210568,
+            "step_2d_max_pct": 10.416885268574482
+          }
+        },
+        "CY3": {
+          "v2.6.15_consensus": {
+            "fit_s": 3.603,
+            "apply_native_s": 14.817,
+            "gain_bounds": [
+              0.8307618492281612,
+              1.2036152469003958
+            ],
+            "signal_sum_ratio": 1.0009253915743606,
+            "grad_corr_vs_raw": 0.9951695382814663,
+            "fft_2d": {
+              "total": {
+                "raw_power": 334315.51040850545,
+                "post_power": 144953.18252523494,
+                "remaining_ratio": 0.4335819847189092,
+                "reduction_pct": 56.641801528109085,
+                "suppression_db": 3.629287709800644
+              },
+              "x": {
+                "raw_power": 95483.41433456722,
+                "post_power": 90573.71852998571,
+                "remaining_ratio": 0.9485806426299517,
+                "reduction_pct": 5.141935737004832,
+                "suppression_db": 0.22925742096937735
+              },
+              "y": {
+                "raw_power": 194917.8454522596,
+                "post_power": 17117.527634939783,
+                "remaining_ratio": 0.0878191916970081,
+                "reduction_pct": 91.21808083029919,
+                "suppression_db": 10.564105645345759
+              },
+              "cross": {
+                "raw_power": 43914.25062167865,
+                "post_power": 37261.93636030943,
+                "remaining_ratio": 0.8485158196440851,
+                "reduction_pct": 15.148418035591494,
+                "suppression_db": 0.7134005632793649
+              }
+            },
+            "mean_tile": {
+              "rms_pct": 8.013259330671799,
+              "p2p_pct": 38.34130873681718,
+              "p2p_x_pct": 21.75143025375651,
+              "p2p_y_pct": 10.238998839295538,
+              "seam_jump_x_pct": 3.7537215693991923,
+              "seam_jump_y_pct": 6.358445562419126,
+              "seam_jump_max_1d_pct": 6.358445562419126,
+              "step_2d_max_pct": 17.80572589926336,
+              "rms_reduction_pct": 36.22883641434337,
+              "p2p_reduction_pct": 31.257538778942106,
+              "seam_jump_max_1d_reduction_pct": 24.085361481109512,
+              "step_2d_max_reduction_pct": -1.9618776092579004
+            }
+          },
+          "v2.6.16_qhd_2d_affine": {
+            "fit_s": 4.112,
+            "apply_native_s": 49.94,
+            "dark_offset": 0.0,
+            "gain_bounds": [
+              0.6779965162277222,
+              2.0
+            ],
+            "signal_sum_ratio": 0.9999800074933947,
+            "grad_corr_vs_raw": 0.9925428555158993,
+            "fft_2d": {
+              "total": {
+                "raw_power": 334315.51040850545,
+                "post_power": 26625.06348443202,
+                "remaining_ratio": 0.0796405271532225,
+                "reduction_pct": 92.03594728467775,
+                "suppression_db": 10.988658739713738
+              },
+              "x": {
+                "raw_power": 95483.41433456722,
+                "post_power": 4318.4087664213985,
+                "remaining_ratio": 0.045226794585392555,
+                "reduction_pct": 95.47732054146074,
+                "suppression_db": 13.446041914538792
+              },
+              "y": {
+                "raw_power": 194917.8454522596,
+                "post_power": 4175.017503055824,
+                "remaining_ratio": 0.021419370265296687,
+                "reduction_pct": 97.85806297347033,
+                "suppression_db": 16.691933016800277
+              },
+              "cross": {
+                "raw_power": 43914.25062167865,
+                "post_power": 18131.637214954797,
+                "remaining_ratio": 0.41288731922488864,
+                "reduction_pct": 58.711268077511136,
+                "suppression_db": 3.84168455161689
+              }
+            },
+            "mean_tile": {
+              "rms_pct": 2.542783825484235,
+              "p2p_pct": 17.922562604814228,
+              "p2p_x_pct": 3.52768172364432,
+              "p2p_y_pct": 6.868788761478557,
+              "seam_jump_x_pct": 1.5224495772335618,
+              "seam_jump_y_pct": 5.218423523838016,
+              "seam_jump_max_1d_pct": 5.218423523838016,
+              "step_2d_max_pct": 15.494703731908043,
+              "rms_reduction_pct": 79.76400405796895,
+              "p2p_reduction_pct": 67.8664838151349,
+              "seam_jump_max_1d_reduction_pct": 37.6962920321178,
+              "step_2d_max_reduction_pct": 11.271851850202863
+            }
+          },
+          "raw_mean_tile": {
+            "rms_pct": 12.565647041877304,
+            "p2p_pct": 55.7752923822752,
+            "p2p_x_pct": 22.234920491225964,
+            "p2p_y_pct": 29.301963924307266,
+            "seam_jump_x_pct": 3.8141658867128996,
+            "seam_jump_y_pct": 8.375783230314532,
+            "seam_jump_max_1d_pct": 8.375783230314532,
+            "step_2d_max_pct": 17.46312084159447
+          }
+        }
+      }
+    }
+  ],
+  "benchmark_cohort": [
+    {
+      "slide_id": "Slide 1",
+      "included_in_readme_figure_row": 1,
+      "source_fingerprint": {
+        "size": 7811977216,
+        "quick_sha256": "e1eba118027138b315d855acda00706fd8639d3c780ca8322a560038a28fd498"
+      },
+      "selection": {
+        "T": 0,
+        "P": 0,
+        "Z": 0
+      },
+      "dtype": "uint16",
+      "native_shape_yx": [
+        22520,
+        43360
+      ],
+      "display_shape_yx": [
+        2815,
+        5420
+      ],
+      "display_channels": [
+        "FITC",
+        "CY3",
+        "DAPI"
+      ],
+      "original_channel_order": [
+        "CY3",
+        "FITC",
+        "DAPI",
+        "BF"
+      ],
+      "excluded_from_figure": [
+        "BF"
+      ],
+      "source_colors_rgb": {
+        "FITC": [
+          0,
+          255,
+          0
+        ],
+        "CY3": [
+          255,
+          0,
+          0
+        ],
+        "DAPI": [
+          0,
+          0,
+          255
+        ]
+      },
+      "fixed_display_limits": {
+        "CY3": {
+          "minimum": 1128.2046649575223,
+          "maximum": 2294.8165587833205,
+          "gamma": 0.6087453852161718
+        },
+        "FITC": {
+          "minimum": 9449.640792541504,
+          "maximum": 14831.002726856497,
+          "gamma": 1.0
+        },
+        "DAPI": {
+          "minimum": 201.50900878906168,
+          "maximum": 1020.0282538601355,
+          "gamma": 0.8093607187733395
+        }
+      },
+      "raw32_auto_window_reference": {
+        "CY3": {
+          "minimum": 1005.111020050049,
+          "maximum": 2074.6137500000004,
+          "gamma": 1.0
+        },
+        "FITC": {
+          "minimum": 9989.396766929629,
+          "maximum": 14016.890537109379,
+          "gamma": 1.0
+        },
+        "DAPI": {
+          "minimum": 201.491725921632,
+          "maximum": 1130.6900146484447,
+          "gamma": 1.0
+        }
+      },
+      "display_lut_origin": "User-saved nd2wsi-viewer LUT settings applied identically to Before and After via nd2wsi.render.composite; full physical extent retained.",
+      "same_lut_and_physical_extent_before_after": true,
+      "scale_bar": {
+        "length_um": 2000,
+        "native_length_x_pixels": 3029.0180105939544,
+        "pixel_size_um_yx": [
+          0.660279996026773,
+          0.660279996026773
+        ],
+        "axes_calibrated_xy": true,
+        "origin": "Original ND2 public metadata"
+      },
+      "model": {
+        "schema": "BF_free_qhd_2d_affine/1",
+        "algorithm": "qhd_2d_affine",
+        "npz_sha256": "811b9f29e70e7c54cd7ec415efe30bdafd08dd02c724ef4643710b0c9b916958",
+        "json_sha256": "8ced22a86d4d18888dc0ccc4909281cbf424c0ce9e08865836d716983aaa6398",
+        "selected": [
+          {
+            "channel": "CY3",
+            "channel_index": 0,
+            "input_row": 0,
+            "model": "qhd_2d_affine",
+            "outcome": "fitted",
+            "enabled": true,
+            "reason": null,
             "axes": [
               {
                 "axis": "x",
                 "status": "accepted",
-                "period_native_pixels": 1920.3131816412392,
-                "frequency_cycles_per_native_pixel": 0.0005207483912313341,
+                "period_native_pixels": 1803.3005628033675,
+                "frequency_cycles_per_native_pixel": 0.0005545387278343795,
                 "supported_harmonics": [
                   1,
                   2,
@@ -177,156 +626,820 @@
                   4,
                   5
                 ]
+              },
+              {
+                "axis": "y",
+                "status": "accepted",
+                "period_native_pixels": 1704.8291170310692,
+                "frequency_cycles_per_native_pixel": 0.0005865690525872076,
+                "supported_harmonics": [
+                  1,
+                  2,
+                  3,
+                  4,
+                  5,
+                  6
+                ]
               }
             ],
+            "dark_offset": 0.0,
+            "cross_mode_count": 2,
+            "gain_min": 0.6779965162277222,
+            "gain_max": 2.0
+          },
+          {
+            "channel": "FITC",
+            "channel_index": 1,
+            "input_row": 1,
+            "model": "qhd_2d_affine",
+            "outcome": "fitted",
+            "enabled": true,
+            "reason": null,
+            "axes": [
+              {
+                "axis": "x",
+                "status": "accepted",
+                "period_native_pixels": 1800.2686475514388,
+                "frequency_cycles_per_native_pixel": 0.0005554726520178579,
+                "supported_harmonics": [
+                  1,
+                  2,
+                  3,
+                  4,
+                  5,
+                  6,
+                  7,
+                  8
+                ]
+              },
+              {
+                "axis": "y",
+                "status": "accepted",
+                "period_native_pixels": 1701.357782928297,
+                "frequency_cycles_per_native_pixel": 0.0005877658479798688,
+                "supported_harmonics": [
+                  1,
+                  2,
+                  3,
+                  4,
+                  5,
+                  6
+                ]
+              }
+            ],
+            "dark_offset": 0.0,
+            "cross_mode_count": 2,
+            "gain_min": 0.7522211670875549,
+            "gain_max": 1.877269983291626
+          },
+          {
+            "channel": "DAPI",
+            "channel_index": 2,
+            "input_row": 2,
+            "model": null,
+            "outcome": "unchanged",
+            "enabled": false,
+            "reason": "DAPI_identity_policy",
+            "axes": [],
+            "dark_offset": 0.0,
+            "cross_mode_count": 0,
             "gain_min": 1.0,
             "gain_max": 1.0
           }
         ],
         "configuration": {
-          "family": "consensus",
-          "candidate_id": "consensus",
-          "display_name": "Consensus",
+          "family": "qhd_2d_affine",
+          "candidate_id": "qhd_2d_affine",
+          "display_name": "2D Quadrature Harmonic + Pedestal",
           "port_version": 1,
-          "parameters": {
-            "template": {
-              "axes": [
-                "x",
-                "y"
-              ],
-              "period_min_px": 12.0,
-              "period_max_px": 128.0,
-              "min_repeats": 6.0,
-              "harmonics": 3,
-              "min_valid_fraction": 0.7,
-              "min_profile_fraction": 0.9,
-              "min_modulation": 0.005,
-              "peak_ratio": 8.0,
-              "min_explained_fraction": 0.08,
-              "harmonic_relative_threshold": 0.1,
-              "frequency_tolerance": 0.05,
-              "split_correlation": 0.75,
-              "axis_score_ratio": 1.25,
-              "period_score_ratio": 1.15,
-              "gain_min": 0.5,
-              "gain_max": 2.0,
-              "spectral_peaks_per_channel": 6,
-              "huber_iterations": 4,
-              "huber_constant": 1.345,
-              "harmonic_split_correlation": 0.85,
-              "harmonic_peak_ratio": 8.0,
-              "max_native_axis_pixels": 2000000,
-              "phase_bins": 64,
-              "template_smoothing_sigma_bins": 1.0,
-              "template_max_harmonics": 8,
-              "min_original_samples_per_harmonic": 4,
-              "template_split_correlation": 0.8,
-              "cycle_correlation": 0.5,
-              "cycle_explained_fraction": 0.3,
-              "min_supported_cycles": 4,
-              "min_supported_cycle_fraction": 0.5,
-              "amplitude_sigma_cycles": 0.75,
-              "amplitude_max": 0.5,
-              "edge_taper_cycles": 1.0
-            },
-            "evidence": {
-              "min_positive_fraction": 0.7,
-              "min_samples": 10,
-              "alternating_iterations": 12,
-              "huber_constant": 1.345,
-              "confidence_floor": 0.02,
-              "split_scale": 0.02,
-              "edge_taper_cycles": 1.0
-            },
-            "amplitude": {
-              "orthogonal_smoothness_periods": 0.25,
-              "periodic_smoothness_periods": 0.5,
-              "huber_scale_multiplier": 1.345,
-              "minimum_huber_scale_cap_fraction": 0.005,
-              "support_radius_periods": 2.0,
-              "maximum_iterations": 500,
-              "function_tolerance": 1e-11,
-              "gradient_tolerance": 1e-08,
-              "rank": 1
-            }
-          },
-          "research_source_sha256": {
-            "joint_periodic.py": "a8f02710340a95cd52e32d076ccb1fcdbc738a9b33a1eed0bd6b86722bf53733",
-            "channel_periodic.py": "0ad64238acc5fec41452ac23862fad3fc1bff9142fd6897ba0450279535ea1f5",
-            "common.py": "9e82182ef02b69cb119aae48e75744f35e695f2a2500964f9211bddf5445c676",
-            "model_consensus.py": "56e02b6f1c04b6f3ac61d32ec972ce14d1a1e303fb4b1c5520360ec719d11c91"
-          },
           "downsample": 32,
-          "preparation": "actual mean of each 32x32 bin; short final bins excluded from fitting",
-          "interpolation": "native sampled T with circular linear interpolation; P-spaced A with C1 convex interpolation and zero edge taper",
-          "formula": "G = 1 + A(x,y) * fixed_T(phi); corrected = float32(raw / float64(G))",
-          "baseline_policy": "intensity baselines are fitting nuisances only; no brightness normalization"
+          "gain_bounds": [
+            0.5,
+            2.0
+          ],
+          "dapi_policy": "exact_identity",
+          "bf_policy": "never_read",
+          "restoration_formula": "raw / G when dark_offset == 0 else max(dark_offset + (raw - dark_offset) / G, 0) on raw > 0"
         }
       },
-      "application_receipt": {
-        "path_relative_to_application_run": "7/application.json",
-        "sha256": "bfbd45334200764645bb10d21d9aebcae850608b2ddc84dd07fee4ebc0cf48b1"
-      },
-      "artifacts": {
-        "raw32.npy": {
-          "sha256": "7eb08636b0376feafbb45c51562a903619ce6afb66bcbe47451a97edcf51775a",
-          "bytes": 9829376
-        },
-        "raw8.npy": {
-          "sha256": "3d0d0eaa5f88c0bdaf588e36c42ffeed5378f65a5bcd5be1c5255c06f0ca077f",
-          "bytes": 157123928
-        },
-        "after8.npy": {
-          "sha256": "a3dc3bacf8b35a2b0dbdc2f95b9206f30c9fb1a785b27678412f984dc569bebb",
-          "bytes": 157123928
-        },
-        "model.npz": {
-          "sha256": "8a1ab078ad7612969307ced47fc59711135769d3edec5f210c5181ddeb575a85",
-          "bytes": 465920
-        },
-        "model.json": {
-          "sha256": "e55fa73b58bdfd18582e7334707d39c858d7ffb2f768464f1747484969beb292",
-          "bytes": 5817
-        }
-      },
-      "implementation_sha256": {
-        "nd2wsi/bffree_model.py": "404f66b385434068e43fe5af0738e2f75e88e740e699b3d7109b59e44557a5e6",
-        "nd2wsi/bffree_consensus.py": "37ace245beb5716cbc44575773bbfb773f14d6bc17c41fae5b2be8fe4b769fc7",
-        "nd2wsi/bffree_consensus_amplitude.py": "6a37f8a6b50925a8999365ae0f7b9fe64c24e499a84db917ae6f8b108676b4ee",
-        "nd2wsi/contrast.py": "54d5db09033d99005f31f27322d2034bda14c7b52a208e74c3185ea41a3edddf",
-        "nd2wsi/h_correction.py": "ad2aed39ac32a75f900827f339838c5f401f758d97acd8260f76c22e37cc80db"
+      "native_corrected_pixel_count": {
+        "FITC": 976467200,
+        "CY3": 976467200,
+        "DAPI": 0,
+        "BF": 0
       },
       "DAPI_exact_identity": true,
+      "BF_exact_identity": true,
       "source_and_existing_cache_unchanged": true,
       "new_independent_source_specific_fit": true,
-      "native_corrected_pixel_count": {
-        "FITC": 837934105,
-        "CY3": 837934105,
-        "DAPI": 0
+      "timings_s": {
+        "prep_32x32_s": 44.248,
+        "fit_s_qhd": 4.112,
+        "fit_s_consensus": 3.603,
+        "apply_native_s_qhd_total": 99.74,
+        "apply_native_s_consensus_total": 26.634
       },
-      "elapsed_seconds": 79.73627354199562
+      "metrics": {
+        "FITC": {
+          "v2.6.15_consensus": {
+            "fit_s": 3.603,
+            "apply_native_s": 11.816,
+            "gain_bounds": [
+              0.8730468258255814,
+              1.1396822682938847
+            ],
+            "signal_sum_ratio": 1.0008238005121197,
+            "grad_corr_vs_raw": 0.997829851822123,
+            "fft_2d": {
+              "total": {
+                "raw_power": 161569.03168625126,
+                "post_power": 118635.11977840087,
+                "remaining_ratio": 0.7342689285207628,
+                "reduction_pct": 26.573107147923725,
+                "suppression_db": 1.3414484910048494
+              },
+              "x": {
+                "raw_power": 55637.04544463684,
+                "post_power": 6748.070010155661,
+                "remaining_ratio": 0.12128735370878946,
+                "reduction_pct": 87.87126462912104,
+                "suppression_db": 9.161844794368747
+              },
+              "y": {
+                "raw_power": 79711.37649459144,
+                "post_power": 83364.4363985945,
+                "remaining_ratio": 1.0458285888997403,
+                "reduction_pct": -4.582858889974029,
+                "suppression_db": -0.19460509583612562
+              },
+              "cross": {
+                "raw_power": 26220.609747022958,
+                "post_power": 28522.613369650717,
+                "remaining_ratio": 1.0877936724140873,
+                "reduction_pct": -8.779367241408732,
+                "suppression_db": -0.3654652823936726
+              }
+            },
+            "mean_tile": {
+              "rms_pct": 8.690762553559656,
+              "p2p_pct": 42.29642829909415,
+              "p2p_x_pct": 6.82092102112137,
+              "p2p_y_pct": 21.857585733872906,
+              "seam_jump_x_pct": 1.7987376365546264,
+              "seam_jump_y_pct": 6.9853614897885485,
+              "seam_jump_max_1d_pct": 6.9853614897885485,
+              "step_2d_max_pct": 11.13936299095902,
+              "rms_reduction_pct": 14.903029865435302,
+              "p2p_reduction_pct": 5.478193044687107,
+              "seam_jump_max_1d_reduction_pct": -1.9785299782502097,
+              "step_2d_max_reduction_pct": -6.935640585042235
+            }
+          },
+          "v2.6.16_qhd_2d_affine": {
+            "fit_s": 4.112,
+            "apply_native_s": 49.8,
+            "dark_offset": 0.0,
+            "gain_bounds": [
+              0.7522211670875549,
+              1.877269983291626
+            ],
+            "signal_sum_ratio": 0.9999857209158531,
+            "grad_corr_vs_raw": 0.9953840411575975,
+            "fft_2d": {
+              "total": {
+                "raw_power": 161569.03168625126,
+                "post_power": 11098.620321675835,
+                "remaining_ratio": 0.06869274517426148,
+                "reduction_pct": 93.13072548257385,
+                "suppression_db": 11.630891275279042
+              },
+              "x": {
+                "raw_power": 55637.04544463684,
+                "post_power": 1502.6916438417059,
+                "remaining_ratio": 0.02700883254731778,
+                "reduction_pct": 97.29911674526822,
+                "suppression_db": 15.684941877198245
+              },
+              "y": {
+                "raw_power": 79711.37649459144,
+                "post_power": 1436.2744257284867,
+                "remaining_ratio": 0.018018437127678262,
+                "reduction_pct": 98.19815628723218,
+                "suppression_db": 17.44282881295955
+              },
+              "cross": {
+                "raw_power": 26220.609747022958,
+                "post_power": 8159.654252105642,
+                "remaining_ratio": 0.31119239143674277,
+                "reduction_pct": 68.88076085632574,
+                "suppression_db": 5.069710299260272
+              }
+            },
+            "mean_tile": {
+              "rms_pct": 2.627832167008335,
+              "p2p_pct": 19.984932409287637,
+              "p2p_x_pct": 3.4305254074956006,
+              "p2p_y_pct": 8.205855217013099,
+              "seam_jump_x_pct": 2.0549656565747996,
+              "seam_jump_y_pct": 4.474799111948107,
+              "seam_jump_max_1d_pct": 4.474799111948107,
+              "step_2d_max_pct": 7.784148415844589,
+              "rms_reduction_pct": 74.26916751476959,
+              "p2p_reduction_pct": 55.33873664585247,
+              "seam_jump_max_1d_reduction_pct": 34.67289616270654,
+              "step_2d_max_reduction_pct": 25.273743396908653
+            }
+          },
+          "raw_mean_tile": {
+            "rms_pct": 10.212775542791789,
+            "p2p_pct": 44.74779911802855,
+            "p2p_x_pct": 18.131283899541465,
+            "p2p_y_pct": 21.35665291998877,
+            "seam_jump_x_pct": 3.665336399080371,
+            "seam_jump_y_pct": 6.84983544210568,
+            "seam_jump_max_1d_pct": 6.84983544210568,
+            "step_2d_max_pct": 10.416885268574482
+          }
+        },
+        "CY3": {
+          "v2.6.15_consensus": {
+            "fit_s": 3.603,
+            "apply_native_s": 14.817,
+            "gain_bounds": [
+              0.8307618492281612,
+              1.2036152469003958
+            ],
+            "signal_sum_ratio": 1.0009253915743606,
+            "grad_corr_vs_raw": 0.9951695382814663,
+            "fft_2d": {
+              "total": {
+                "raw_power": 334315.51040850545,
+                "post_power": 144953.18252523494,
+                "remaining_ratio": 0.4335819847189092,
+                "reduction_pct": 56.641801528109085,
+                "suppression_db": 3.629287709800644
+              },
+              "x": {
+                "raw_power": 95483.41433456722,
+                "post_power": 90573.71852998571,
+                "remaining_ratio": 0.9485806426299517,
+                "reduction_pct": 5.141935737004832,
+                "suppression_db": 0.22925742096937735
+              },
+              "y": {
+                "raw_power": 194917.8454522596,
+                "post_power": 17117.527634939783,
+                "remaining_ratio": 0.0878191916970081,
+                "reduction_pct": 91.21808083029919,
+                "suppression_db": 10.564105645345759
+              },
+              "cross": {
+                "raw_power": 43914.25062167865,
+                "post_power": 37261.93636030943,
+                "remaining_ratio": 0.8485158196440851,
+                "reduction_pct": 15.148418035591494,
+                "suppression_db": 0.7134005632793649
+              }
+            },
+            "mean_tile": {
+              "rms_pct": 8.013259330671799,
+              "p2p_pct": 38.34130873681718,
+              "p2p_x_pct": 21.75143025375651,
+              "p2p_y_pct": 10.238998839295538,
+              "seam_jump_x_pct": 3.7537215693991923,
+              "seam_jump_y_pct": 6.358445562419126,
+              "seam_jump_max_1d_pct": 6.358445562419126,
+              "step_2d_max_pct": 17.80572589926336,
+              "rms_reduction_pct": 36.22883641434337,
+              "p2p_reduction_pct": 31.257538778942106,
+              "seam_jump_max_1d_reduction_pct": 24.085361481109512,
+              "step_2d_max_reduction_pct": -1.9618776092579004
+            }
+          },
+          "v2.6.16_qhd_2d_affine": {
+            "fit_s": 4.112,
+            "apply_native_s": 49.94,
+            "dark_offset": 0.0,
+            "gain_bounds": [
+              0.6779965162277222,
+              2.0
+            ],
+            "signal_sum_ratio": 0.9999800074933947,
+            "grad_corr_vs_raw": 0.9925428555158993,
+            "fft_2d": {
+              "total": {
+                "raw_power": 334315.51040850545,
+                "post_power": 26625.06348443202,
+                "remaining_ratio": 0.0796405271532225,
+                "reduction_pct": 92.03594728467775,
+                "suppression_db": 10.988658739713738
+              },
+              "x": {
+                "raw_power": 95483.41433456722,
+                "post_power": 4318.4087664213985,
+                "remaining_ratio": 0.045226794585392555,
+                "reduction_pct": 95.47732054146074,
+                "suppression_db": 13.446041914538792
+              },
+              "y": {
+                "raw_power": 194917.8454522596,
+                "post_power": 4175.017503055824,
+                "remaining_ratio": 0.021419370265296687,
+                "reduction_pct": 97.85806297347033,
+                "suppression_db": 16.691933016800277
+              },
+              "cross": {
+                "raw_power": 43914.25062167865,
+                "post_power": 18131.637214954797,
+                "remaining_ratio": 0.41288731922488864,
+                "reduction_pct": 58.711268077511136,
+                "suppression_db": 3.84168455161689
+              }
+            },
+            "mean_tile": {
+              "rms_pct": 2.542783825484235,
+              "p2p_pct": 17.922562604814228,
+              "p2p_x_pct": 3.52768172364432,
+              "p2p_y_pct": 6.868788761478557,
+              "seam_jump_x_pct": 1.5224495772335618,
+              "seam_jump_y_pct": 5.218423523838016,
+              "seam_jump_max_1d_pct": 5.218423523838016,
+              "step_2d_max_pct": 15.494703731908043,
+              "rms_reduction_pct": 79.76400405796895,
+              "p2p_reduction_pct": 67.8664838151349,
+              "seam_jump_max_1d_reduction_pct": 37.6962920321178,
+              "step_2d_max_reduction_pct": 11.271851850202863
+            }
+          },
+          "raw_mean_tile": {
+            "rms_pct": 12.565647041877304,
+            "p2p_pct": 55.7752923822752,
+            "p2p_x_pct": 22.234920491225964,
+            "p2p_y_pct": 29.301963924307266,
+            "seam_jump_x_pct": 3.8141658867128996,
+            "seam_jump_y_pct": 8.375783230314532,
+            "seam_jump_max_1d_pct": 8.375783230314532,
+            "step_2d_max_pct": 17.46312084159447
+          }
+        }
+      }
     },
     {
-      "source_name": "7-1.nd2",
-      "source_path_relative_to_volume_workspace": "ExM-SLACS/261012_ExM_IS/raw nd2/7-1.nd2",
+      "slide_id": "Slide 2",
+      "included_in_readme_figure_row": null,
       "source_fingerprint": {
-        "name": "7-1.nd2",
-        "size": 8810434560,
-        "mtime_ns": 1791805660000000000,
-        "quick_sha256": "1d41b73098cc330e0ed7b1366981c52a0b5521f7e85c280e261a7512f47acb0f"
+        "size": 4124536832,
+        "quick_sha256": "4be24fca2eb265aa2b893fa065738136fa8242062cf2c70a6b2b2f47519df838"
       },
       "selection": {
         "T": 0,
         "P": 0,
         "Z": 0
       },
+      "dtype": "uint16",
       "native_shape_yx": [
-        29460,
-        37382
+        19680,
+        26196
       ],
       "display_shape_yx": [
-        3683,
-        4673
+        2460,
+        3275
+      ],
+      "display_channels": [
+        "FITC",
+        "CY3",
+        "DAPI"
+      ],
+      "original_channel_order": [
+        "CY3",
+        "FITC",
+        "DAPI",
+        "BF"
+      ],
+      "excluded_from_figure": [
+        "BF"
+      ],
+      "source_colors_rgb": {
+        "FITC": [
+          0,
+          255,
+          0
+        ],
+        "CY3": [
+          255,
+          0,
+          0
+        ],
+        "DAPI": [
+          0,
+          0,
+          255
+        ]
+      },
+      "fixed_display_limits": {
+        "CY3": {
+          "minimum": 662.734375,
+          "maximum": 1776.523415516775,
+          "gamma": 0.620768501211962
+        },
+        "FITC": {
+          "minimum": 7107.90625,
+          "maximum": 12246.968783820346,
+          "gamma": 1.0
+        },
+        "DAPI": {
+          "minimum": 144.4296875,
+          "maximum": 795.0673041801948,
+          "gamma": 1.0
+        }
+      },
+      "raw32_auto_window_reference": {
+        "CY3": {
+          "minimum": 662.2116253662123,
+          "maximum": 1685.114726562504,
+          "gamma": 1.0
+        },
+        "FITC": {
+          "minimum": 7107.285642700197,
+          "maximum": 10421.215957031252,
+          "gamma": 1.0
+        },
+        "DAPI": {
+          "minimum": 143.60831081748012,
+          "maximum": 1453.3772070312507,
+          "gamma": 1.0
+        }
+      },
+      "display_lut_origin": "User-saved nd2wsi-viewer LUT settings applied identically to Before and After via nd2wsi.render.composite; full physical extent retained.",
+      "same_lut_and_physical_extent_before_after": true,
+      "scale_bar": {
+        "length_um": 2000,
+        "native_length_x_pixels": 3029.0180105939544,
+        "pixel_size_um_yx": [
+          0.660279996026773,
+          0.660279996026773
+        ],
+        "axes_calibrated_xy": true,
+        "origin": "Original ND2 public metadata"
+      },
+      "model": {
+        "schema": "BF_free_qhd_2d_affine/1",
+        "algorithm": "qhd_2d_affine",
+        "npz_sha256": "284aa9792de5a3592e5b280713031732a3ad78e36ad112ab0ab81b772f2d0f01",
+        "json_sha256": "71d84640e1bb3647ac92cdb0d36dc5e6686533849cea544e7a459f7f3d4df72f",
+        "selected": [
+          {
+            "channel": "CY3",
+            "channel_index": 0,
+            "input_row": 0,
+            "model": null,
+            "outcome": "unchanged",
+            "enabled": false,
+            "reason": "no_supported_periodic_pattern",
+            "axes": [],
+            "dark_offset": 0.0,
+            "cross_mode_count": 0,
+            "gain_min": 1.0,
+            "gain_max": 1.0
+          },
+          {
+            "channel": "FITC",
+            "channel_index": 1,
+            "input_row": 1,
+            "model": "qhd_2d_affine",
+            "outcome": "fitted",
+            "enabled": true,
+            "reason": null,
+            "axes": [
+              {
+                "axis": "x",
+                "status": "accepted",
+                "period_native_pixels": 1730.5726892197997,
+                "frequency_cycles_per_native_pixel": 0.0005778433961365897,
+                "supported_harmonics": [
+                  1,
+                  2,
+                  3
+                ]
+              }
+            ],
+            "dark_offset": 0.0,
+            "cross_mode_count": 0,
+            "gain_min": 0.9555357098579407,
+            "gain_max": 1.0469366312026978
+          },
+          {
+            "channel": "DAPI",
+            "channel_index": 2,
+            "input_row": 2,
+            "model": null,
+            "outcome": "unchanged",
+            "enabled": false,
+            "reason": "DAPI_identity_policy",
+            "axes": [],
+            "dark_offset": 0.0,
+            "cross_mode_count": 0,
+            "gain_min": 1.0,
+            "gain_max": 1.0
+          }
+        ],
+        "configuration": {
+          "family": "qhd_2d_affine",
+          "candidate_id": "qhd_2d_affine",
+          "display_name": "2D Quadrature Harmonic + Pedestal",
+          "port_version": 1,
+          "downsample": 32,
+          "gain_bounds": [
+            0.5,
+            2.0
+          ],
+          "dapi_policy": "exact_identity",
+          "bf_policy": "never_read",
+          "restoration_formula": "raw / G when dark_offset == 0 else max(dark_offset + (raw - dark_offset) / G, 0) on raw > 0"
+        }
+      },
+      "native_corrected_pixel_count": {
+        "FITC": 515537280,
+        "CY3": 515537280,
+        "DAPI": 0,
+        "BF": 0
+      },
+      "DAPI_exact_identity": true,
+      "BF_exact_identity": true,
+      "source_and_existing_cache_unchanged": true,
+      "new_independent_source_specific_fit": true,
+      "timings_s": {
+        "prep_32x32_s": 9.299,
+        "fit_s_qhd": 0.569,
+        "fit_s_consensus": 1.356,
+        "apply_native_s_qhd_total": 8.606,
+        "apply_native_s_consensus_total": 6.644
+      },
+      "metrics": {
+        "FITC": {
+          "v2.6.15_consensus": {
+            "fit_s": 1.356,
+            "apply_native_s": 6.376,
+            "gain_bounds": [
+              0.9834844203737726,
+              1.0163268434046073
+            ],
+            "signal_sum_ratio": 0.9999418472372041,
+            "grad_corr_vs_raw": 0.9999712893602719,
+            "fft_2d": {
+              "total": {
+                "raw_power": 7086.73154010701,
+                "post_power": 6008.410173979428,
+                "remaining_ratio": 0.847839393939946,
+                "reduction_pct": 15.2160606060054,
+                "suppression_db": 0.7168640827585714
+              },
+              "x": {
+                "raw_power": 1958.1292375901164,
+                "post_power": 885.1667538451546,
+                "remaining_ratio": 0.4520471564657988,
+                "reduction_pct": 54.795284353420115,
+                "suppression_db": 3.4481625827568854
+              },
+              "y": {
+                "raw_power": 1485.849467753841,
+                "post_power": 1485.6720777250669,
+                "remaining_ratio": 0.9998806137279557,
+                "reduction_pct": 0.011938627204433061,
+                "suppression_db": 0.0005185189442763997
+              },
+              "cross": {
+                "raw_power": 3642.7528347630528,
+                "post_power": 3637.5713424092073,
+                "remaining_ratio": 0.99857758882118,
+                "reduction_pct": 0.14224111788200267,
+                "suppression_db": 0.006181850869511001
+              }
+            },
+            "mean_tile": {
+              "rms_pct": 1.1587550012959782,
+              "p2p_pct": 10.800054506604631,
+              "p2p_x_pct": 3.6292544581201103,
+              "p2p_y_pct": 1.8416052535330587,
+              "seam_jump_x_pct": 0.6347220015154411,
+              "seam_jump_y_pct": 0.6973298072230208,
+              "seam_jump_max_1d_pct": 0.6973298072230208,
+              "step_2d_max_pct": 6.595648056563106,
+              "rms_reduction_pct": 30.48329350780388,
+              "p2p_reduction_pct": 14.012303504855572,
+              "seam_jump_max_1d_reduction_pct": 0.1399409315143596,
+              "step_2d_max_reduction_pct": 0.4628032988120423
+            }
+          },
+          "v2.6.16_qhd_2d_affine": {
+            "fit_s": 0.569,
+            "apply_native_s": 8.475,
+            "dark_offset": 0.0,
+            "gain_bounds": [
+              0.9555357098579407,
+              1.0469366312026978
+            ],
+            "signal_sum_ratio": 1.0000004558210267,
+            "grad_corr_vs_raw": 0.999918574527092,
+            "fft_2d": {
+              "total": {
+                "raw_power": 7086.73154010701,
+                "post_power": 5620.982435434395,
+                "remaining_ratio": 0.7931699407015378,
+                "reduction_pct": 20.68300592984622,
+                "suppression_db": 1.0063375290699994
+              },
+              "x": {
+                "raw_power": 1958.1292375901164,
+                "post_power": 499.95355175146346,
+                "remaining_ratio": 0.25532204011557474,
+                "reduction_pct": 74.46779598844253,
+                "suppression_db": 5.929116940581624
+              },
+              "y": {
+                "raw_power": 1485.849467753841,
+                "post_power": 1485.0163103451684,
+                "remaining_ratio": 0.9994392719944019,
+                "reduction_pct": 0.05607280055981434,
+                "suppression_db": 0.002435893787572708
+              },
+              "cross": {
+                "raw_power": 3642.7528347630528,
+                "post_power": 3636.0125733377627,
+                "remaining_ratio": 0.9981496791764274,
+                "reduction_pct": 0.18503208235726154,
+                "suppression_db": 0.008043284859948758
+              }
+            },
+            "mean_tile": {
+              "rms_pct": 0.8635111110981887,
+              "p2p_pct": 9.521710969206847,
+              "p2p_x_pct": 1.9895557537118413,
+              "p2p_y_pct": 1.8383781587143502,
+              "seam_jump_x_pct": 0.5431998661638762,
+              "seam_jump_y_pct": 0.6969459402832954,
+              "seam_jump_max_1d_pct": 0.6969459402832954,
+              "step_2d_max_pct": 6.535539127939565,
+              "rms_reduction_pct": 48.19573732512416,
+              "p2p_reduction_pct": 24.19019807409767,
+              "seam_jump_max_1d_reduction_pct": 0.19491201532344515,
+              "step_2d_max_reduction_pct": 1.3699278452689367
+            }
+          },
+          "raw_mean_tile": {
+            "rms_pct": 1.6668726983290827,
+            "p2p_pct": 12.559999798592687,
+            "p2p_x_pct": 4.935910590373474,
+            "p2p_y_pct": 1.843755963876851,
+            "seam_jump_x_pct": 0.6971369984269529,
+            "seam_jump_y_pct": 0.6983070245780456,
+            "seam_jump_max_1d_pct": 0.6983070245780456,
+            "step_2d_max_pct": 6.626314860326369
+          }
+        },
+        "CY3": {
+          "v2.6.15_consensus": {
+            "fit_s": 1.356,
+            "apply_native_s": 0.269,
+            "gain_bounds": [
+              1.0,
+              1.0
+            ],
+            "signal_sum_ratio": 1.0,
+            "grad_corr_vs_raw": 1.0,
+            "fft_2d": {
+              "total": {
+                "raw_power": 97512.06941423724,
+                "post_power": 97512.06941423724,
+                "remaining_ratio": 1.0,
+                "reduction_pct": 0.0,
+                "suppression_db": 0.0
+              },
+              "x": {
+                "raw_power": 12910.435380284536,
+                "post_power": 12910.435380284536,
+                "remaining_ratio": 1.0,
+                "reduction_pct": 0.0,
+                "suppression_db": 0.0
+              },
+              "y": {
+                "raw_power": 19376.993339018893,
+                "post_power": 19376.993339018893,
+                "remaining_ratio": 1.0,
+                "reduction_pct": 0.0,
+                "suppression_db": 0.0
+              },
+              "cross": {
+                "raw_power": 65224.640694933805,
+                "post_power": 65224.640694933805,
+                "remaining_ratio": 1.0,
+                "reduction_pct": 0.0,
+                "suppression_db": 0.0
+              }
+            },
+            "mean_tile": {
+              "rms_pct": 2.8397171880339496,
+              "p2p_pct": 42.01913878641946,
+              "p2p_x_pct": 4.3684743820997305,
+              "p2p_y_pct": 4.242459274920537,
+              "seam_jump_x_pct": 1.5453949529599353,
+              "seam_jump_y_pct": 1.1560653602349427,
+              "seam_jump_max_1d_pct": 1.5453949529599353,
+              "step_2d_max_pct": 30.37178458367164,
+              "rms_reduction_pct": 0.0,
+              "p2p_reduction_pct": 0.0,
+              "seam_jump_max_1d_reduction_pct": 0.0,
+              "step_2d_max_reduction_pct": 0.0
+            }
+          },
+          "v2.6.16_qhd_2d_affine": {
+            "fit_s": 0.569,
+            "apply_native_s": 0.131,
+            "dark_offset": 0.0,
+            "gain_bounds": [
+              1.0,
+              1.0
+            ],
+            "signal_sum_ratio": 1.0,
+            "grad_corr_vs_raw": 1.0,
+            "fft_2d": {
+              "total": {
+                "raw_power": 97512.06941423724,
+                "post_power": 97512.06941423724,
+                "remaining_ratio": 1.0,
+                "reduction_pct": 0.0,
+                "suppression_db": 0.0
+              },
+              "x": {
+                "raw_power": 12910.435380284536,
+                "post_power": 12910.435380284536,
+                "remaining_ratio": 1.0,
+                "reduction_pct": 0.0,
+                "suppression_db": 0.0
+              },
+              "y": {
+                "raw_power": 19376.993339018893,
+                "post_power": 19376.993339018893,
+                "remaining_ratio": 1.0,
+                "reduction_pct": 0.0,
+                "suppression_db": 0.0
+              },
+              "cross": {
+                "raw_power": 65224.640694933805,
+                "post_power": 65224.640694933805,
+                "remaining_ratio": 1.0,
+                "reduction_pct": 0.0,
+                "suppression_db": 0.0
+              }
+            },
+            "mean_tile": {
+              "rms_pct": 2.8397171880339496,
+              "p2p_pct": 42.01913878641946,
+              "p2p_x_pct": 4.3684743820997305,
+              "p2p_y_pct": 4.242459274920537,
+              "seam_jump_x_pct": 1.5453949529599353,
+              "seam_jump_y_pct": 1.1560653602349427,
+              "seam_jump_max_1d_pct": 1.5453949529599353,
+              "step_2d_max_pct": 30.37178458367164,
+              "rms_reduction_pct": 0.0,
+              "p2p_reduction_pct": 0.0,
+              "seam_jump_max_1d_reduction_pct": 0.0,
+              "step_2d_max_reduction_pct": 0.0
+            }
+          },
+          "raw_mean_tile": {
+            "rms_pct": 2.8397171880339496,
+            "p2p_pct": 42.01913878641946,
+            "p2p_x_pct": 4.3684743820997305,
+            "p2p_y_pct": 4.242459274920537,
+            "seam_jump_x_pct": 1.5453949529599353,
+            "seam_jump_y_pct": 1.1560653602349427,
+            "seam_jump_max_1d_pct": 1.5453949529599353,
+            "step_2d_max_pct": 30.37178458367164
+          }
+        }
+      }
+    },
+    {
+      "slide_id": "Slide 3",
+      "included_in_readme_figure_row": null,
+      "source_fingerprint": {
+        "size": 5598187520,
+        "quick_sha256": "0f82ecbc816498e3dff7abe5bf6063280d2ec723a8d0abeeb31e07ec6b8e04a5"
+      },
+      "selection": {
+        "T": 0,
+        "P": 0,
+        "Z": 0
+      },
+      "dtype": "uint16",
+      "native_shape_yx": [
+        18471,
+        26912
+      ],
+      "display_shape_yx": [
+        2309,
+        3364
       ],
       "display_channels": [
         "FITC",
@@ -361,89 +1474,83 @@
       },
       "fixed_display_limits": {
         "FITC": {
-          "minimum": 2277.20605078125,
-          "maximum": 27311.17892578126,
-          "gamma": 1
+          "minimum": 4685.2932731331175,
+          "maximum": 8208.076736095554,
+          "gamma": 1.0
         },
         "CY3": {
-          "minimum": 2008.4684476852437,
-          "maximum": 2932.166181640628,
-          "gamma": 1
+          "minimum": 824.9609375,
+          "maximum": 1491.822537878788,
+          "gamma": 0.5267725428641834
         },
         "DAPI": {
-          "minimum": 1933.022965126052,
-          "maximum": 4884.677900390661,
-          "gamma": 1
+          "minimum": 135.7734375,
+          "maximum": 398.18347706980524,
+          "gamma": 1.0
         }
       },
-      "display_lut_origin": "New illustration display settings: current nd2wsi.contrast.auto_window applied once to each RAW32 channel, dtype uint16, background_mode true, RGB false; gamma 1. Identical fixed limits before/after; not manual accepted LUTs.",
+      "raw32_auto_window_reference": {
+        "FITC": {
+          "minimum": 663.2726953125,
+          "maximum": 5995.830039062499,
+          "gamma": 1.0
+        },
+        "CY3": {
+          "minimum": 825.0756526184073,
+          "maximum": 1484.4471874999983,
+          "gamma": 1.0
+        },
+        "DAPI": {
+          "minimum": 135.65264801025202,
+          "maximum": 609.9935937499911,
+          "gamma": 1.0
+        }
+      },
+      "display_lut_origin": "User-saved nd2wsi-viewer LUT settings applied identically to Before and After via nd2wsi.render.composite; full physical extent retained.",
       "same_lut_and_physical_extent_before_after": true,
       "scale_bar": {
         "length_um": 2000,
-        "native_length_x_pixels": 3029.018010593954,
+        "native_length_x_pixels": 3028.617600623257,
         "pixel_size_um_yx": [
-          0.6602799960267731,
-          0.6602799960267731
+          0.6603672908684217,
+          0.6603672908684217
         ],
         "axes_calibrated_xy": true,
         "origin": "Original ND2 public metadata"
       },
       "model": {
-        "path_relative_to_application_run": "7-1/model.npz",
-        "sha256": "96e8a29e01753aa29a606a1c7e21e95a4bd8c2214924ccd20d5daeccc76a0183",
-        "schema": "BF_free_consensus/1",
+        "schema": "BF_free_qhd_2d_affine/1",
+        "algorithm": "qhd_2d_affine",
+        "npz_sha256": "12f416ec7e4d5db377de3898c713653f08b180762c240dfaea07f3190361bd46",
+        "json_sha256": "9eafe11f53d741ea2f0ae97caa9a6e0efd613104e7b63c7971f040d7ff286123",
         "selected": [
           {
             "channel": "FITC",
             "channel_index": 0,
             "input_row": 0,
-            "model": "consensus",
-            "outcome": "fitted",
-            "enabled": true,
-            "reason": null,
-            "axes": [
-              {
-                "axis": "x",
-                "status": "accepted",
-                "period_native_pixels": 1861.543147815149,
-                "frequency_cycles_per_native_pixel": 0.0005371887303142435,
-                "supported_harmonics": [
-                  1,
-                  2,
-                  3,
-                  4,
-                  5
-                ]
-              }
-            ],
-            "gain_min": 0.7942637319970285,
-            "gain_max": 1.0946680739122734
+            "model": null,
+            "outcome": "unchanged",
+            "enabled": false,
+            "reason": "no_supported_periodic_pattern",
+            "axes": [],
+            "dark_offset": 0.0,
+            "cross_mode_count": 0,
+            "gain_min": 1.0,
+            "gain_max": 1.0
           },
           {
             "channel": "CY3",
             "channel_index": 1,
             "input_row": 1,
-            "model": "consensus",
-            "outcome": "fitted",
-            "enabled": true,
-            "reason": null,
-            "axes": [
-              {
-                "axis": "x",
-                "status": "accepted",
-                "period_native_pixels": 1861.575037584567,
-                "frequency_cycles_per_native_pixel": 0.0005371795279858937,
-                "supported_harmonics": [
-                  1,
-                  2,
-                  3,
-                  4,
-                  5
-                ]
-              }
-            ],
-            "gain_min": 0.8103459453723977,
-            "gain_max": 1.0840803261542693
+            "model": null,
+            "outcome": "unchanged",
+            "enabled": false,
+            "reason": "no_supported_periodic_pattern",
+            "axes": [],
+            "dark_offset": 0.0,
+            "cross_mode_count": 0,
+            "gain_min": 1.0,
+            "gain_max": 1.0
           },
           {
             "channel": "DAPI",
@@ -453,146 +1560,289 @@
             "outcome": "unchanged",
             "enabled": false,
             "reason": "DAPI_identity_policy",
-            "axes": [
-              {
-                "axis": "x",
-                "status": "accepted",
-                "period_native_pixels": 1860.5657148173211,
-                "frequency_cycles_per_native_pixel": 0.0005374709380249891,
-                "supported_harmonics": [
-                  1,
-                  2,
-                  3,
-                  4
-                ]
-              }
-            ],
+            "axes": [],
+            "dark_offset": 0.0,
+            "cross_mode_count": 0,
             "gain_min": 1.0,
             "gain_max": 1.0
           }
         ],
         "configuration": {
-          "family": "consensus",
-          "candidate_id": "consensus",
-          "display_name": "Consensus",
+          "family": "qhd_2d_affine",
+          "candidate_id": "qhd_2d_affine",
+          "display_name": "2D Quadrature Harmonic + Pedestal",
           "port_version": 1,
-          "parameters": {
-            "template": {
-              "axes": [
-                "x",
-                "y"
-              ],
-              "period_min_px": 12.0,
-              "period_max_px": 128.0,
-              "min_repeats": 6.0,
-              "harmonics": 3,
-              "min_valid_fraction": 0.7,
-              "min_profile_fraction": 0.9,
-              "min_modulation": 0.005,
-              "peak_ratio": 8.0,
-              "min_explained_fraction": 0.08,
-              "harmonic_relative_threshold": 0.1,
-              "frequency_tolerance": 0.05,
-              "split_correlation": 0.75,
-              "axis_score_ratio": 1.25,
-              "period_score_ratio": 1.15,
-              "gain_min": 0.5,
-              "gain_max": 2.0,
-              "spectral_peaks_per_channel": 6,
-              "huber_iterations": 4,
-              "huber_constant": 1.345,
-              "harmonic_split_correlation": 0.85,
-              "harmonic_peak_ratio": 8.0,
-              "max_native_axis_pixels": 2000000,
-              "phase_bins": 64,
-              "template_smoothing_sigma_bins": 1.0,
-              "template_max_harmonics": 8,
-              "min_original_samples_per_harmonic": 4,
-              "template_split_correlation": 0.8,
-              "cycle_correlation": 0.5,
-              "cycle_explained_fraction": 0.3,
-              "min_supported_cycles": 4,
-              "min_supported_cycle_fraction": 0.5,
-              "amplitude_sigma_cycles": 0.75,
-              "amplitude_max": 0.5,
-              "edge_taper_cycles": 1.0
-            },
-            "evidence": {
-              "min_positive_fraction": 0.7,
-              "min_samples": 10,
-              "alternating_iterations": 12,
-              "huber_constant": 1.345,
-              "confidence_floor": 0.02,
-              "split_scale": 0.02,
-              "edge_taper_cycles": 1.0
-            },
-            "amplitude": {
-              "orthogonal_smoothness_periods": 0.25,
-              "periodic_smoothness_periods": 0.5,
-              "huber_scale_multiplier": 1.345,
-              "minimum_huber_scale_cap_fraction": 0.005,
-              "support_radius_periods": 2.0,
-              "maximum_iterations": 500,
-              "function_tolerance": 1e-11,
-              "gradient_tolerance": 1e-08,
-              "rank": 1
-            }
-          },
-          "research_source_sha256": {
-            "joint_periodic.py": "a8f02710340a95cd52e32d076ccb1fcdbc738a9b33a1eed0bd6b86722bf53733",
-            "channel_periodic.py": "0ad64238acc5fec41452ac23862fad3fc1bff9142fd6897ba0450279535ea1f5",
-            "common.py": "9e82182ef02b69cb119aae48e75744f35e695f2a2500964f9211bddf5445c676",
-            "model_consensus.py": "56e02b6f1c04b6f3ac61d32ec972ce14d1a1e303fb4b1c5520360ec719d11c91"
-          },
           "downsample": 32,
-          "preparation": "actual mean of each 32x32 bin; short final bins excluded from fitting",
-          "interpolation": "native sampled T with circular linear interpolation; P-spaced A with C1 convex interpolation and zero edge taper",
-          "formula": "G = 1 + A(x,y) * fixed_T(phi); corrected = float32(raw / float64(G))",
-          "baseline_policy": "intensity baselines are fitting nuisances only; no brightness normalization"
+          "gain_bounds": [
+            0.5,
+            2.0
+          ],
+          "dapi_policy": "exact_identity",
+          "bf_policy": "never_read",
+          "restoration_formula": "raw / G when dark_offset == 0 else max(dark_offset + (raw - dark_offset) / G, 0) on raw > 0"
         }
       },
-      "application_receipt": {
-        "path_relative_to_application_run": "7-1/application.json",
-        "sha256": "11b54f85eb0d7d6bb6001237e44a1f14081b9abe8ec1ebf1ebaeed1c0178b9cb"
-      },
-      "artifacts": {
-        "raw32.npy": {
-          "sha256": "bc5105ce285888aa885383941fe3e4b54b0e8e32fdf609f5aae9d1f155cc4da8",
-          "bytes": 12919916
-        },
-        "raw8.npy": {
-          "sha256": "dd2311d59d83660bf5439fc484c1edd88c7dbfe674ce087889ae7103d3f07b7a",
-          "bytes": 206528036
-        },
-        "after8.npy": {
-          "sha256": "4ef59bf5cb24f99b4b84db8e0121f631a74a05218ceea4bae5e0b29aae350b03",
-          "bytes": 206528036
-        },
-        "model.npz": {
-          "sha256": "96e8a29e01753aa29a606a1c7e21e95a4bd8c2214924ccd20d5daeccc76a0183",
-          "bytes": 632280
-        },
-        "model.json": {
-          "sha256": "0bc5a788b513fd062555c2732c8dcfc9f5e7cbf8b1e289ec0b295fa358940ef5",
-          "bytes": 5755
-        }
-      },
-      "implementation_sha256": {
-        "nd2wsi/bffree_model.py": "404f66b385434068e43fe5af0738e2f75e88e740e699b3d7109b59e44557a5e6",
-        "nd2wsi/bffree_consensus.py": "37ace245beb5716cbc44575773bbfb773f14d6bc17c41fae5b2be8fe4b769fc7",
-        "nd2wsi/bffree_consensus_amplitude.py": "6a37f8a6b50925a8999365ae0f7b9fe64c24e499a84db917ae6f8b108676b4ee",
-        "nd2wsi/contrast.py": "54d5db09033d99005f31f27322d2034bda14c7b52a208e74c3185ea41a3edddf",
-        "nd2wsi/h_correction.py": "ad2aed39ac32a75f900827f339838c5f401f758d97acd8260f76c22e37cc80db"
+      "native_corrected_pixel_count": {
+        "FITC": 497091552,
+        "CY3": 497091552,
+        "DAPI": 0,
+        "BF": 0
       },
       "DAPI_exact_identity": true,
+      "BF_exact_identity": true,
       "source_and_existing_cache_unchanged": true,
       "new_independent_source_specific_fit": true,
-      "native_corrected_pixel_count": {
-        "FITC": 1101273720,
-        "CY3": 1101273720,
-        "DAPI": 0
+      "timings_s": {
+        "prep_32x32_s": 16.708,
+        "fit_s_qhd": 0.227,
+        "fit_s_consensus": 2.054,
+        "apply_native_s_qhd_total": 0.254,
+        "apply_native_s_consensus_total": 6.341
       },
-      "elapsed_seconds": 240.28848287499568
+      "metrics": {
+        "FITC": {
+          "v2.6.15_consensus": {
+            "fit_s": 2.054,
+            "apply_native_s": 6.083,
+            "gain_bounds": [
+              0.9747896927150576,
+              1.0239895363809564
+            ],
+            "signal_sum_ratio": 0.9999286395084518,
+            "grad_corr_vs_raw": 0.9999305925062554,
+            "fft_2d": {
+              "total": {
+                "raw_power": 2647.7190209568353,
+                "post_power": 1456.7969697577628,
+                "remaining_ratio": 0.5502082956035509,
+                "reduction_pct": 44.97917043964491,
+                "suppression_db": 2.594728659498131
+              },
+              "x": {
+                "raw_power": 1498.035954834143,
+                "post_power": 303.9054323830745,
+                "remaining_ratio": 0.20286925117009078,
+                "reduction_pct": 79.71307488299092,
+                "suppression_db": 6.9278377385939836
+              },
+              "y": {
+                "raw_power": 311.50069113944045,
+                "post_power": 311.6655685734299,
+                "remaining_ratio": 1.000529300379355,
+                "reduction_pct": -0.05293003793549467,
+                "suppression_db": -0.002298114197511973
+              },
+              "cross": {
+                "raw_power": 838.1823749832516,
+                "post_power": 841.2259688012583,
+                "remaining_ratio": 1.003631183270905,
+                "reduction_pct": -0.36311832709050584,
+                "suppression_db": -0.01574146576501157
+              }
+            },
+            "mean_tile": {
+              "rms_pct": 1.1785836756163524,
+              "p2p_pct": 8.16805545537218,
+              "p2p_x_pct": 2.8005667436371704,
+              "p2p_y_pct": 4.197687535009389,
+              "seam_jump_x_pct": 2.8005667436371704,
+              "seam_jump_y_pct": 2.216698905920836,
+              "seam_jump_max_1d_pct": 2.8005667436371704,
+              "step_2d_max_pct": 4.210871367277166,
+              "rms_reduction_pct": 33.09743820311509,
+              "p2p_reduction_pct": 16.450841069836986,
+              "seam_jump_max_1d_reduction_pct": 7.866797828898098,
+              "step_2d_max_reduction_pct": 5.396254109070641
+            }
+          },
+          "v2.6.16_qhd_2d_affine": {
+            "fit_s": 0.227,
+            "apply_native_s": 0.128,
+            "dark_offset": 0.0,
+            "gain_bounds": [
+              1.0,
+              1.0
+            ],
+            "signal_sum_ratio": 1.0,
+            "grad_corr_vs_raw": 1.0,
+            "fft_2d": {
+              "total": {
+                "raw_power": 2647.7190209568353,
+                "post_power": 2647.7190209568353,
+                "remaining_ratio": 1.0,
+                "reduction_pct": 0.0,
+                "suppression_db": 0.0
+              },
+              "x": {
+                "raw_power": 1498.035954834143,
+                "post_power": 1498.035954834143,
+                "remaining_ratio": 1.0,
+                "reduction_pct": 0.0,
+                "suppression_db": 0.0
+              },
+              "y": {
+                "raw_power": 311.50069113944045,
+                "post_power": 311.50069113944045,
+                "remaining_ratio": 1.0,
+                "reduction_pct": 0.0,
+                "suppression_db": 0.0
+              },
+              "cross": {
+                "raw_power": 838.1823749832516,
+                "post_power": 838.1823749832516,
+                "remaining_ratio": 1.0,
+                "reduction_pct": 0.0,
+                "suppression_db": 0.0
+              }
+            },
+            "mean_tile": {
+              "rms_pct": 1.7616420716362302,
+              "p2p_pct": 9.776346716068902,
+              "p2p_x_pct": 4.495597588934789,
+              "p2p_y_pct": 4.196205289626738,
+              "seam_jump_x_pct": 3.039693267619416,
+              "seam_jump_y_pct": 2.216977420781726,
+              "seam_jump_max_1d_pct": 3.039693267619416,
+              "step_2d_max_pct": 4.451061982399691,
+              "rms_reduction_pct": 0.0,
+              "p2p_reduction_pct": 0.0,
+              "seam_jump_max_1d_reduction_pct": 0.0,
+              "step_2d_max_reduction_pct": 0.0
+            }
+          },
+          "raw_mean_tile": {
+            "rms_pct": 1.7616420716362302,
+            "p2p_pct": 9.776346716068902,
+            "p2p_x_pct": 4.495597588934789,
+            "p2p_y_pct": 4.196205289626738,
+            "seam_jump_x_pct": 3.039693267619416,
+            "seam_jump_y_pct": 2.216977420781726,
+            "seam_jump_max_1d_pct": 3.039693267619416,
+            "step_2d_max_pct": 4.451061982399691
+          }
+        },
+        "CY3": {
+          "v2.6.15_consensus": {
+            "fit_s": 2.054,
+            "apply_native_s": 0.258,
+            "gain_bounds": [
+              1.0,
+              1.0
+            ],
+            "signal_sum_ratio": 1.0,
+            "grad_corr_vs_raw": 1.0,
+            "fft_2d": {
+              "total": {
+                "raw_power": 4661.6387307999485,
+                "post_power": 4661.6387307999485,
+                "remaining_ratio": 1.0,
+                "reduction_pct": 0.0,
+                "suppression_db": 0.0
+              },
+              "x": {
+                "raw_power": 1530.8795771438363,
+                "post_power": 1530.8795771438363,
+                "remaining_ratio": 1.0,
+                "reduction_pct": 0.0,
+                "suppression_db": 0.0
+              },
+              "y": {
+                "raw_power": 820.7357348292851,
+                "post_power": 820.7357348292851,
+                "remaining_ratio": 1.0,
+                "reduction_pct": 0.0,
+                "suppression_db": 0.0
+              },
+              "cross": {
+                "raw_power": 2310.0234188268264,
+                "post_power": 2310.0234188268264,
+                "remaining_ratio": 1.0,
+                "reduction_pct": 0.0,
+                "suppression_db": 0.0
+              }
+            },
+            "mean_tile": {
+              "rms_pct": 2.264164977299913,
+              "p2p_pct": 33.5416888630793,
+              "p2p_x_pct": 7.297303572051434,
+              "p2p_y_pct": 5.084373812757706,
+              "seam_jump_x_pct": 2.963691615149858,
+              "seam_jump_y_pct": 2.52421018846518,
+              "seam_jump_max_1d_pct": 2.963691615149858,
+              "step_2d_max_pct": 22.48252176443757,
+              "rms_reduction_pct": 0.0,
+              "p2p_reduction_pct": 0.0,
+              "seam_jump_max_1d_reduction_pct": 0.0,
+              "step_2d_max_reduction_pct": 0.0
+            }
+          },
+          "v2.6.16_qhd_2d_affine": {
+            "fit_s": 0.227,
+            "apply_native_s": 0.126,
+            "dark_offset": 0.0,
+            "gain_bounds": [
+              1.0,
+              1.0
+            ],
+            "signal_sum_ratio": 1.0,
+            "grad_corr_vs_raw": 1.0,
+            "fft_2d": {
+              "total": {
+                "raw_power": 4661.6387307999485,
+                "post_power": 4661.6387307999485,
+                "remaining_ratio": 1.0,
+                "reduction_pct": 0.0,
+                "suppression_db": 0.0
+              },
+              "x": {
+                "raw_power": 1530.8795771438363,
+                "post_power": 1530.8795771438363,
+                "remaining_ratio": 1.0,
+                "reduction_pct": 0.0,
+                "suppression_db": 0.0
+              },
+              "y": {
+                "raw_power": 820.7357348292851,
+                "post_power": 820.7357348292851,
+                "remaining_ratio": 1.0,
+                "reduction_pct": 0.0,
+                "suppression_db": 0.0
+              },
+              "cross": {
+                "raw_power": 2310.0234188268264,
+                "post_power": 2310.0234188268264,
+                "remaining_ratio": 1.0,
+                "reduction_pct": 0.0,
+                "suppression_db": 0.0
+              }
+            },
+            "mean_tile": {
+              "rms_pct": 2.264164977299913,
+              "p2p_pct": 33.5416888630793,
+              "p2p_x_pct": 7.297303572051434,
+              "p2p_y_pct": 5.084373812757706,
+              "seam_jump_x_pct": 2.963691615149858,
+              "seam_jump_y_pct": 2.52421018846518,
+              "seam_jump_max_1d_pct": 2.963691615149858,
+              "step_2d_max_pct": 22.48252176443757,
+              "rms_reduction_pct": 0.0,
+              "p2p_reduction_pct": 0.0,
+              "seam_jump_max_1d_reduction_pct": 0.0,
+              "step_2d_max_reduction_pct": 0.0
+            }
+          },
+          "raw_mean_tile": {
+            "rms_pct": 2.264164977299913,
+            "p2p_pct": 33.5416888630793,
+            "p2p_x_pct": 7.297303572051434,
+            "p2p_y_pct": 5.084373812757706,
+            "seam_jump_x_pct": 2.963691615149858,
+            "seam_jump_y_pct": 2.52421018846518,
+            "seam_jump_max_1d_pct": 2.963691615149858,
+            "step_2d_max_pct": 22.48252176443757
+          }
+        }
+      }
     }
   ],
   "legend_rgb": {
@@ -612,40 +1862,28 @@
       255
     ]
   },
-  "renderer_script_sha256": "332efc0bfc2a2a0c23c13343b0565a67a1adbe0fb6910f9ee15bdbf17d44f3ab",
+  "implementation_sha256": {
+    "nd2wsi/bffree_qhd.py": "10b80dab64984ab3b84bf6049a9b70b76c6ad022a5402ed0376b99200b94a19c",
+    "nd2wsi/bffree_model.py": "0d336c0f1750f720aebbc8b57cc6110727b4c2a3655600112e43e32e8874c2e0",
+    "nd2wsi/bffree_consensus.py": "37ace245beb5716cbc44575773bbfb773f14d6bc17c41fae5b2be8fe4b769fc7",
+    "nd2wsi/bffree_serialization.py": "8c7f13691b90bbf16c20f6c42397cf66eb4657a116e71ce71d7680386fb9049a",
+    "nd2wsi/contrast.py": "54d5db09033d99005f31f27322d2034bda14c7b52a208e74c3185ea41a3edddf",
+    "nd2wsi/render.py": "ef1da79646e4a1c1dfb582108ea07859c1e231e4a3c3b433befc21977be09d0b",
+    "nd2wsi/h_correction.py": "08c79d9c35dc24a97dbb5a769e4535726ea8d7a9db6b2962358588951ad64423"
+  },
   "output": {
     "path": "docs/shading-correction-current.png",
-    "sha256": "efdcd2bfcc8f8d3e365ba30939681988585076e00eac440686157b651664f483",
-    "bytes": 4176886,
+    "sha256": "9ae3548b4d8bb51b5edcd440d4f467d68d9e9480cfc758664d5dbf3f0182cfa5",
+    "bytes": 1473255,
     "dimensions_px": [
       2160,
-      1784
+      725
     ],
     "dpi": 300
   },
-  "verification": "One application pass checks original source identity before/after, native source coverage for corrected channels, unchanged cache stat, finite outputs and exact DAPI identity. Rendering reuses these checks and fixes identical LUT, coordinates and source colors.",
   "versions": {
+    "nd2wsi_viewer": "2.6.16",
     "numpy": "2.5.2",
-    "matplotlib": "3.11.2"
-  },
-  "visible_acquisition_labels": false,
-  "visual_review": {
-    "completed": true,
-    "checked": "Only the two acquisition filename text labels were removed. Pixel comparison against the preserved prior PNG confirms identical dimensions and exactly two narrow changed text bands outside the image panels. Before/After headings, panel pixels, physical geometry, LUTs, four 2 mm scale bars and channel legend are unchanged.",
-    "filename_text_difference_y_ranges_px": [
-      [
-        87,
-        114
-      ],
-      [
-        817,
-        844
-      ]
-    ],
-    "difference_x_range_px": [
-      67,
-      193
-    ],
-    "scientific_recomputation": false
+    "pillow": "12.3.0"
   }
 }

@@ -46,8 +46,9 @@ Use Windows Settings > Apps, or Uninstall nd2wsi-viewer SLACS in the Start
 Menu. Uninstall removes only manifest-listed payload files, empty payload
 folders, installer shortcuts, and its own HKCU uninstall and OpenWithProgids
 entries. User-added images, annotations, caches, and other user files are kept.
-Run the same Setup again to reinstall the same version in its registered
-folder, or run a newer SLACS Setup to upgrade in place. If retained user files
+Close the viewer and run SLACS Setup. Choose Install, Upgrade, or Reinstall
+for this account. Remove opens a confirmation screen for the SLACS edition.
+If retained user files
 leave an old app folder nonempty, choose a new empty installation folder; never
 delete research data to satisfy Setup. Keep nd2wsi-viewer.exe beside _internal.
 

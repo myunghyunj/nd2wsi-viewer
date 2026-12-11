@@ -718,6 +718,7 @@ function selectTabByIndex(index) {
 }
 window.addEventListener("keydown", (event) => {
   if ($("shading-confirm")?.open) return;
+  if ($("initial-shading-prompt")?.open) return;
   const index = ShortcutRouter ? ShortcutRouter.tabIndexForEvent(event) : null;
   if (index === null || !slides[index]) return;
   event.preventDefault();
@@ -908,7 +909,7 @@ function broadcastTabShortcutState() {
 function focusActivePane(deferred = false) {
   if (typeof document.hasFocus === "function" && !document.hasFocus()) return false;
   const frame = frames.get(active);
-  if (!frame || !readyFrames.has(active) || pairPicker.open || quitPreparation) return false;
+  if (!frame || !readyFrames.has(active) || pairPicker.open || quitPreparation || document?.getElementById?.("initial-shading-prompt")?.open) return false;
   const focused = document.activeElement;
   // Already inside the selected pane: leave its annotation editor/controls alone.
   if (focused === frame) return true;
@@ -1067,23 +1068,34 @@ function refresh(selectSid, beforeActivate, replacingSid) {
 }
 
 function openMany(paths) {
-  if (quitTornDown && window.pywebview?.api?.open_paths) {
-    return window.pywebview.api
-      .open_paths(paths)
-      .then(async (url) => {
-        if (url) {
-          if (window.nd2wsiUpdateCard?.handoff) {
-            await window.nd2wsiUpdateCard.handoff();
+  const list = Array.isArray(paths) ? paths.filter((p) => typeof p === "string" && p.length > 0) : [];
+  if (!list.length) return Promise.resolve();
+  return (async () => {
+    if (quitTornDown && window.pywebview?.api?.open_paths) {
+      const { choices } = await resolveShellInitialShading(list, true);
+      const hasTrue = Object.values(choices).some(Boolean);
+      const openPromise = hasTrue
+        ? window.pywebview.api.open_paths(list, choices)
+        : window.pywebview.api.open_paths(list);
+      return openPromise
+        .then(async (url) => {
+          if (url) {
+            if (window.nd2wsiUpdateCard?.handoff) {
+              await window.nd2wsiUpdateCard.handoff();
+            }
+            location.replace(url);
+            return;
           }
-          location.replace(url);
-          return;
-        }
-        const status = await Promise.resolve(window.pywebview.api.status?.()).catch(() => "");
-        if (status) showError(status);
-      })
-      .catch((error) => showError(`Open failed: ${error.message || error}`));
-  }
-  return paths.reduce((chain, path) => chain.then(() => openPath(path)), Promise.resolve());
+          const status = await Promise.resolve(window.pywebview.api.status?.()).catch(() => "");
+          if (status) showError(status);
+        })
+        .catch((error) => showError(`Open failed: ${error.message || error}`));
+    }
+    const { perItem } = await resolveShellInitialShading(list, false);
+    for (let i = 0; i < list.length; i++) {
+      await openPath(list[i], perItem[i] === true);
+    }
+  })();
 }
 
 function finishBusyEntry(entry) {
@@ -1094,7 +1106,7 @@ function finishBusyEntry(entry) {
   busyTimer = busyTab ? busyTab.timer : null;
 }
 
-function openPath(path) {
+function openPath(path, shadowCorrection = false) {
   const job = Math.random().toString(36).slice(2, 10);
   const name = String(path).split(/[\\/]/).pop();
   const entry = { name: `Opening ${name}…`, job, pct: null, timer: null };
@@ -1117,10 +1129,14 @@ function openPath(path) {
   }, 400);
   busyTimer = entry.timer;
 
+  const payload = shadowCorrection === true
+    ? { path, shadow_correction: true, job }
+    : { path, job };
+
   return fetch("api/open", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ path, job }),
+    body: JSON.stringify(payload),
   })
     .then((response) => response.json())
     .then((data) => {
@@ -1139,6 +1155,48 @@ function openPath(path) {
       render();
       showError(`Open failed: ${error}`);
     });
+}
+
+async function resolveShellInitialShading(paths, useBridge) {
+  const list = Array.isArray(paths) ? paths.filter((p) => typeof p === "string" && p.length > 0) : [];
+  if (!list.length) return { paths: [], items: [], choices: {}, perItem: [] };
+  const promptApi = window.Nd2InitialShadingPrompt;
+  if (!promptApi?.resolveChoices) {
+    return { paths: list, items: [], choices: {}, perItem: list.map(() => false) };
+  }
+  let items = [];
+  try {
+    if (useBridge) {
+      if (typeof window.pywebview?.api?.inspect_open_paths === "function") {
+        const res = await window.pywebview.api.inspect_open_paths(list);
+        if (Array.isArray(res)) items = res;
+      }
+    } else if (typeof fetch === "function") {
+      const res = await fetch("api/open/preflight", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ paths: list }),
+      });
+      if (res && res.ok && typeof res.json === "function") {
+        const data = await res.json();
+        if (Array.isArray(data?.items)) items = data.items;
+      }
+    }
+  } catch (_) {
+    items = [];
+  }
+  if (!items.some((item) => item && item.eligible === true)) {
+    return { paths: list, items, choices: {}, perItem: list.map(() => false) };
+  }
+  const result = await promptApi.resolveChoices(items, { doc: document });
+  const choices = result?.choices || {};
+  const perItem = list.map((raw, idx) => {
+    const item = items[idx];
+    if (!item || item.eligible !== true) return false;
+    const key = promptApi.canonicalKey(item) || raw;
+    return choices[key] === true;
+  });
+  return { paths: list, items, choices, perItem };
 }
 
 let tabClosePending = false;
@@ -1286,7 +1344,7 @@ function publishNativeGestureScopes() {
     ...scope,
     exclude: [...scope.exclude, ...shellBlockers],
   }));
-  if (document.documentElement.classList.contains("preparing-update") || $("shading-confirm")?.open) scopes = [];
+  if (document.documentElement.classList.contains("preparing-update") || $("shading-confirm")?.open || $("initial-shading-prompt")?.open) scopes = [];
   const revision = ++nativeGestureScopeRevision;
   Promise.resolve(api.set_native_gesture_scopes({
     token: nativeGestureScopeToken,
@@ -1296,7 +1354,7 @@ function publishNativeGestureScopes() {
 }
 
 window.addEventListener("resize", scheduleNativeGestureScopes);
-const nativeGestureShellBlockers = ["compare-controls", "compare-divider", "compare-picker", "dropzone", "shading-progress", "shading-confirm"]
+const nativeGestureShellBlockers = ["compare-controls", "compare-divider", "compare-picker", "dropzone", "shading-progress", "shading-confirm", "initial-shading-prompt"]
   .map((id) => $(id))
   .filter(Boolean);
 if (typeof MutationObserver === "function") {
@@ -1652,6 +1710,7 @@ $("compare-mirror-policy").onchange = (event) => {
 
 window.addEventListener("keydown", (event) => {
   if ($("shading-confirm")?.open) return;
+  if ($("initial-shading-prompt")?.open) return;
   if (event.key === "Escape" && !$("dropzone")?.hidden) {
     event.preventDefault();
     $("dropzone").hidden = true;
@@ -1708,15 +1767,21 @@ window.addEventListener("keydown", (event) => {
 
 wireCompareInteractions();
 
+let shellPicking = false;
 $("newtab").onclick = () => {
   if (window.pywebview?.api?.pick_paths) {
-    window.pywebview.api.pick_paths().then((paths) => {
-      if (paths?.length) openMany(paths);
-    });
+    if (shellPicking) return;
+    shellPicking = true;
+    Promise.resolve(window.pywebview.api.pick_paths())
+      .then((paths) => {
+        shellPicking = false;
+        if (paths?.length) openMany(paths);
+      })
+      .catch(() => { shellPicking = false; });
     return;
   }
   const path = prompt("Path to a slide (.nd2, .czi, .lif, .tif/.ome.tif, .svs, .sdpc, .nd2svs, .jpg, .png):");
-  if (path?.trim()) openPath(path.trim());
+  if (path?.trim()) openMany([path.trim()]);
 };
 
 const zone = $("dropzone");

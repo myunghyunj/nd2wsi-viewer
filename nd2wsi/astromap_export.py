@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from . import render
-from .annotation_sidecars import slide_stem
+from .annotation_sidecars import slide_stem, source_basename
 
 if TYPE_CHECKING:
     from .astromap_measurements import MeasurementPlan
@@ -348,7 +348,7 @@ def prepare_astromap(state, payload: dict, *, resolve_frame, filename_prefix="")
                   for i, ch in enumerate(state.attrs["omero"]["channels"])]
         geometry = (width, height)
         return MeasurementPlan(
-            array=root["0"], source=str(meta.get("source", "")),
+            array=root["0"], source=source_basename(meta.get("source", "")),
             source_identity=annotation_source(state).get("identity"), generation=state.generation,
             selection=selection, labels=labels, pixel_area=calibrated_area(meta.get("pixel_size_um")),
             size=geometry, boxes=convert_boxes(payload["rois"], geometry, geometry),

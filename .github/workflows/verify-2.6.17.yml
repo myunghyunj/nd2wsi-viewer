@@ -1,0 +1,97 @@
+name: Verify SLACS 2.6.17
+on:
+  push:
+    branches: [slacs-module]
+    paths: ['.github/workflows/verify-2.6.17.yml']
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  real-slides:
+    if: github.repository == 'myunghyunj/nd2wsi-viewer'
+    uses: ./.github/workflows/realdata.yml
+    with:
+      ref: ${{ github.sha }}
+
+  mac:
+    needs: real-slides
+    uses: ./.github/workflows/macos-release.yml
+    with:
+      ref: ${{ github.sha }}
+      native_gui: true
+
+  checks:
+    if: github.repository == 'myunghyunj/nd2wsi-viewer'
+    runs-on: ubuntu-latest
+    timeout-minutes: 115
+    outputs:
+      windows: ${{ steps.runs.outputs.windows }}
+    steps:
+      - id: runs
+        name: Require successful push runs for this exact commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for workflow in ci windows; do
+            endpoint="repos/$GITHUB_REPOSITORY/actions/workflows/$workflow.yml/runs?event=push&branch=slacs-module&head_sha=$GITHUB_SHA"
+            run=""
+            for i in {1..30}; do
+              run=$(gh api "$endpoint" --jq '.workflow_runs[0].id // empty')
+              [[ -n "$run" ]] && break
+              sleep 10
+            done
+            test -n "$run"
+            echo "$workflow=$run" >> "$GITHUB_OUTPUT"
+            echo "Checking $workflow run $run"
+            while true; do
+              result=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" --jq '.conclusion // "waiting"')
+              case "$result" in
+                success) break ;;
+                waiting) sleep 30 ;;
+                *) echo "::error::$workflow finished with $result"; exit 1 ;;
+              esac
+            done
+          done
+
+  upgrade:
+    needs: checks
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-x64-installer
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.checks.outputs.windows }}
+      - name: Upgrade the previous Windows release and verify data retention
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $old = 'nd2wsi-viewer-2.6.14_SLACS-module-windows-x64-setup.exe'
+          $new = 'nd2wsi-viewer-2.6.17_SLACS-module-windows-x64-setup.exe'
+          gh release download v2.6.14_SLACS-module --repo $env:GITHUB_REPOSITORY -p $old -p "$old.sha256"
+          if ($LASTEXITCODE) { throw 'Previous installer download failed' }
+          $dir = Join-Path $env:RUNNER_TEMP 'Viewer upgrade test'
+          $sentinel = Join-Path $dir 'sample.annotations.json'
+          $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\nd2wsi-viewer-SLACS'
+          if ((Test-Path $key) -or (Test-Path $dir)) { throw 'Expected a clean Windows runner' }
+          foreach ($file in @($old, $new)) {
+            $expected = ((Get-Content "$file.sha256" -Raw).Trim() -split '\s+')[0]
+            if ((Get-FileHash $file).Hash -ne $expected) { throw "Checksum mismatch for $file" }
+            $proc = Start-Process -FilePath (Resolve-Path $file).Path -ArgumentList "/S /D=$dir" -Wait -PassThru
+            if ($proc.ExitCode) { throw "$file returned $($proc.ExitCode)" }
+            $version = (Get-ItemProperty $key).DisplayVersion
+            if ($file -ne "nd2wsi-viewer-${version}_SLACS-module-windows-x64-setup.exe") { throw 'Version mismatch' }
+            if ($file -eq $old) { Set-Content $sentinel 'preserved' }
+          }
+          if ((Get-Content $sentinel) -ne 'preserved') { throw 'Annotation lost during upgrade' }
+          $proc = Start-Process -FilePath (Join-Path $dir 'Uninstall.exe') -ArgumentList '/S' -Wait -PassThru
+          if ($proc.ExitCode -or (Test-Path $key) -or (Test-Path (Join-Path $dir 'nd2wsi-viewer.exe'))) {
+            throw 'Uninstall failed'
+          }
+          if ((Get-Content $sentinel) -ne 'preserved') { throw 'Annotation lost during removal' }

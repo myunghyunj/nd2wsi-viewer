@@ -102,6 +102,9 @@ def test_slide_suffixes_and_compound_stem_stripping() -> None:
     assert slide_stem("my.sample.v2.ome.tif") == "my.sample.v2"
     assert slide_stem("my.sample.v2.tif") == "my.sample.v2"
     assert slide_stem("slide.nd2.ome.zarr") == "slide"
+    assert slide_stem("case.01.ome.zarr") == "case.01"
+    assert slide_stem("case.02.OME.ZARR") == "case.02"
+    assert slide_stem("case.01.png.ome.zarr") == "case.01"
     assert slide_stem("panel.ome.tif.ome.zarr") == "panel"
     assert slide_stem(r"C:\data\lab\panel.ome.tif") == "panel"
 

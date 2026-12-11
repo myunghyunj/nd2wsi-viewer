@@ -314,7 +314,7 @@ def consensus_persisted(tmp_path_factory):
     metadata = {"channel_mapping": {"FITC": 1, "CY3": 2, "DAPI": 3},
                 "channel_names": ["BF", "FITC", "CY3", "DAPI"],
                 "sizes": {"Y": 256, "X": 12288}}
-    model, result = fit(raw32, metadata, folder / "consensus.npz")
+    model, result = fit(raw32, metadata, folder / "consensus.npz", algorithm="consensus")
     assert model.enabled == [True, True, False]
     replacement = hp.prepare_apply(state, model, result, threading.Event(), lambda _: None)
     try:
@@ -325,7 +325,7 @@ def consensus_persisted(tmp_path_factory):
 
 
 def test_consensus_persistence_reopens_exact_pixels_and_keeps_dapi_bf_identity(consensus_persisted, monkeypatch):
-    from nd2wsi.bffree_model import SCHEMA as CONSENSUS_SCHEMA
+    from nd2wsi.bffree_model import CONSENSUS_SCHEMA
 
     state, model, result, replacement = consensus_persisted
     source_before = state.source_path.read_bytes()

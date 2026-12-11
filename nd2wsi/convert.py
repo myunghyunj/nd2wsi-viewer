@@ -508,6 +508,8 @@ def ensure_cache(
     on_progress: Callable[[float], None] | None = None,
     tile: int | None = None,
     kind: str = "auto",
+    on_status: Callable[[str], None] | None = None,
+    shadow_correction: bool = False,
 ) -> Path:
     """The store to open for this slide and selection, building if needed.
 
@@ -523,7 +525,14 @@ def ensure_cache(
     either kind is honored. ``kind="full"`` insists on a full store.
     """
     return _convert_cache.ensure_cache(
-        slide, selection, on_progress=on_progress, tile=tile, kind=kind, hooks=_hooks()
+        slide,
+        selection,
+        on_progress=on_progress,
+        tile=tile,
+        kind=kind,
+        on_status=on_status,
+        shadow_correction=shadow_correction,
+        hooks=_hooks(),
     )
 
 

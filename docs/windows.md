@@ -226,10 +226,12 @@ installed `READ-ME.txt`; public builds without a bundled runtime run Microsoft's
 signed Evergreen bootstrapper over an Internet connection if WebView2 is missing
 or older than 109. Existing system WebView2 installations are reused and are not
 uninstalled with the viewer. App removal preserves added images, annotations, caches, and other
-user files. Reinstalling the same version into its registered directory is
-supported. To change between different installed versions, close the app, uninstall the previous
-version, then install the new version. Setup will not silently replace a different
-registered version. If retained user files leave the old install folder nonempty,
+user files. Starting with Setup 2.6.17, close the viewer and run Setup.
+Choose **Install** on a new computer, **Upgrade** to replace an older installed
+version, or **Reinstall** to refresh the same version. **Remove** opens a
+confirmation screen. Setup detects the registered folder and blocks downgrades.
+Portable ZIP copies are separate and do not appear in Setup.
+If retained user files leave the old install folder nonempty,
 choose a new empty installation folder; do not delete research data to make room.
 
 The local build uses `uv.lock` and the hash-pinned

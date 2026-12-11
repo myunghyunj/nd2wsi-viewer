@@ -17,17 +17,27 @@ _OME_ZARR_SUFFIX_RE = re.compile(r"\.ome\.zarr$", re.IGNORECASE)
 _COMPOUND_SLIDE_SUFFIX_RE = re.compile(r"\.ome\.tiff?$", re.IGNORECASE)
 
 
+def source_basename(source: str | Path) -> str:
+    """Keep local directories out of exports, including cross-platform stores."""
+    return Path(str(source).replace("\\", "/")).name
+
+
 def slide_stem(source: str | Path) -> str:
-    """Return the logical stem of a slide/store name, stripping compound ``.ome.*`` suffixes."""
-    name = Path(str(source).replace("\\", "/")).name
+    """Strip the store suffix and only recognized nested slide extensions."""
+    name = source_basename(source)
     zarr_stripped = _OME_ZARR_SUFFIX_RE.sub("", name)
-    if zarr_stripped:
+    if zarr_stripped and zarr_stripped != name:
+        from .raster import RASTER_SUFFIXES
+
         name = zarr_stripped
+        if Path(name).suffix.lower() not in SLIDE_SUFFIXES | RASTER_SUFFIXES:
+            return name
     ome_stripped = _COMPOUND_SLIDE_SUFFIX_RE.sub("", name)
     if ome_stripped and ome_stripped != name:
         return ome_stripped
     stem = Path(name).stem
     return stem or name
+
 
 def _slide_folder(container: Path) -> Path:
     """The slide's folder, for a cache or store in any layout the app writes."""
