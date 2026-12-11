@@ -1,0 +1,150 @@
+name: Publish both editions of 2.6.17
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/publish-2.6.17.yml']
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  verified:
+    if: github.repository == 'myunghyunj/nd2wsi-viewer' && github.event.before == '2086a2b70e0419c15988ed682532e980537ee295'
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - source: 2086a2b70e0419c15988ed682532e980537ee295
+            branch: main
+            ci: '48881021536'
+            windows: '48881021708'
+            checks: '48881021512'
+          - source: ae02c00ec0384240442b12b4e3e32845b86ccd0c
+            branch: slacs-module
+            ci: '48881391825'
+            windows: '48881391760'
+            checks: '48881391803'
+    steps:
+      - name: Check the exact CI, Windows, real-slide, upgrade and native DMG runs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE: ${{ matrix.source }}
+          BRANCH: ${{ matrix.branch }}
+          RUNS: ${{ matrix.ci }} ${{ matrix.windows }} ${{ matrix.checks }}
+        run: |
+          set -euo pipefail
+          for run in $RUNS; do
+            url="repos/$GITHUB_REPOSITORY/actions/runs/$run"
+            while true; do
+              result=$(gh api "$url")
+              jq -e --arg sha "$SOURCE" --arg branch "$BRANCH" '.head_sha == $sha and .head_branch == $branch and .event == "push"' <<<"$result"
+              status=$(jq -r '.conclusion // "waiting"' <<<"$result")
+              case "$status" in
+                success) break ;;
+                waiting) sleep 45 ;;
+                *) echo "::error::Run $run finished with $status"; exit 1 ;;
+              esac
+            done
+            gh api "$url/jobs" --jq '.jobs[] | [.name,.conclusion] | @tsv' > "$run.tsv"
+            cat "$run.tsv"
+          done
+          for job in 'real-slides / realdata' 'mac / build' 'mac / native-gui' 'checks' 'upgrade'; do
+            grep -Fx "$job"$'\t'success "${{ matrix.checks }}.tsv"
+          done
+
+  publish:
+    needs: verified
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      actions: read
+    strategy:
+      max-parallel: 1
+      matrix:
+        include:
+          - source: 2086a2b70e0419c15988ed682532e980537ee295
+            version: '2.6.17'
+            windows: '48881021708'
+            checks: '48881021512'
+          - source: ae02c00ec0384240442b12b4e3e32845b86ccd0c
+            version: '2.6.17_SLACS-module'
+            windows: '48881391760'
+            checks: '48881391803'
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-x64-release
+          github-token: ${{ github.token }}
+          run-id: ${{ matrix.windows }}
+          path: windows
+      - uses: actions/download-artifact@v4
+        with:
+          name: macos-arm64-release
+          github-token: ${{ github.token }}
+          run-id: ${{ matrix.checks }}
+          path: mac
+      - name: Verify hashes, download and compare the draft, then publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SOURCE: ${{ matrix.source }}
+          VERSION: ${{ matrix.version }}
+        run: |
+          set -euo pipefail
+          tag="v$VERSION"
+          latest=true
+          if [[ "$VERSION" == *_SLACS-module ]]; then latest=false; fi
+          existing=$(gh api "repos/$GH_REPO/git/matching-refs/tags/$tag" | jq -r --arg tag "$tag" '.[] | select(.ref == ("refs/tags/" + $tag)) | .ref')
+          test -z "$existing"
+          for os in windows mac; do
+            jq -e --arg sha "$SOURCE" --arg v "$VERSION" '.source_sha == $sha and .version == $v' "$os/build-info.json"
+          done
+          jq -e '.installer.verification == "passed" and .packaged_headless_and_gui_smoke == "passed"' windows/build-info.json
+          jq -e '.packaged_headless_smoke == "passed"' mac/build-info.json
+          mkdir upload
+          cp windows/build-info.json upload/build-info.json
+          cp mac/build-info.json upload/macos-build-info.json
+          exe="nd2wsi-viewer-$VERSION-windows-x64-setup.exe"
+          zip="nd2wsi-viewer-$VERSION-windows-x64.zip"
+          dmg="nd2wsi-viewer-$VERSION-macos-arm64.dmg"
+          stage() {
+            local os=$1 file=$2 dest=$3 hash
+            hash=$(sha256sum "$os/$file" | cut -d' ' -f1)
+            test "$hash" = "$(awk 'NR==1{print $1}' "$os/$file.sha256")"
+            test "$hash" = "$(jq -r --arg f "$file" '.artifacts[$f].sha256' "$os/build-info.json")"
+            mv "$os/$file" "upload/$dest"
+            printf '%s  %s\n' "$hash" "$dest" > "upload/$dest.sha256"
+          }
+          stage windows "$exe" "$exe"
+          stage windows "$zip" "$zip"
+          stage mac nd2wsi-viewer.dmg "$dmg"
+          stage mac sdpc-codec-sources-macos-arm64.zip sdpc-codec-sources-macos-arm64.zip
+          stage windows sdpc-codec-sources-windows-x64.zip sdpc-codec-sources-windows-x64.zip
+          url="https://github.com/$GH_REPO/releases/download/$tag"
+          cat > notes.md <<EOF
+          [macOS DMG]($url/$dmg) · [Windows Setup EXE]($url/$exe) · [Windows portable ZIP]($url/$zip)
+
+          Close the viewer and run Setup. Choose **Install** for a new installation, **Upgrade** for an older copy, or **Reinstall** for this version. **Remove** asks for confirmation and keeps your images, annotations and caches. Portable copies are separate.
+
+          This update fixes off-slide crops, preserves dotted OME-Zarr names and keeps local source folders out of TIFF and measurement exports.
+
+          Apple silicon, macOS 14 or later. The DMG is $(jq -r .signing mac/build-info.json) signed. Windows x64 Setup is $(jq -r .installer_signing windows/build-info.json). The portable ZIP is unsigned. Use the manual downloads above.
+          EOF
+          if [[ "$latest" == false ]]; then
+            echo >> notes.md
+            echo 'This SLACS edition installs alongside the standard viewer and has separate updates.' >> notes.md
+          fi
+          gh release create "$tag" upload/* --target "$SOURCE" --draft --title "nd2wsi-viewer $VERSION" --notes-file notes.md
+          gh api "repos/$GH_REPO/releases" | jq -e --arg t "$tag" '.[] | select(.tag_name == $t and .draft)' > draft.json
+          jq -e --arg sha "$SOURCE" '.target_commitish == $sha' draft.json
+          for asset in "$exe" "$dmg" "$zip"; do
+            endpoint=$(jq -er --arg name "$asset" '.assets[] | select(.name == $name) | .url' draft.json)
+            gh api -H 'Accept: application/octet-stream' "$endpoint" > downloaded
+            cmp "upload/$asset" downloaded
+          done
+          gh release edit "$tag" --draft=false --latest="$latest"
+          gh api "repos/$GH_REPO/releases/tags/$tag" --jq '.html_url'
