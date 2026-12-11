@@ -60,7 +60,7 @@ jobs:
         with:
           python-version: '3.13.14'
           architecture: arm64
-      - uses: astral-sh/setup-uv@v5
+      - uses: astral-sh/setup-uv@v7
         with:
           version: '0.12.10'
       - name: Install and verify the locked source environment
@@ -378,7 +378,7 @@ jobs:
           path: dist/macos
       - name: Fetch disposable real ND2 fixtures
         run: python3 scripts/fetch_testdata.py --dest "$RUNNER_TEMP/gui-fixtures"
-      - uses: astral-sh/setup-uv@v5
+      - uses: astral-sh/setup-uv@v7
         with:
           version: '0.12.10'
           python-version: '3.13'

@@ -39,7 +39,7 @@ jobs:
             exit 1
           fi
           test "$(git rev-parse HEAD)" = "$REQUESTED_REF"
-      - uses: astral-sh/setup-uv@v5
+      - uses: astral-sh/setup-uv@v7
         with:
           version: '0.12.10'
           python-version: "3.13"
