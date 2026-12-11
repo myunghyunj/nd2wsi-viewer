@@ -61,7 +61,7 @@ jobs:
         timeout-minutes: 10
         run: .venv/Scripts/python.exe -m pytest tests -q -rfE --tb=short -m 'not realdata' -n 4 --dist loadfile --durations=25 --junitxml=${{ runner.temp }}/test-results/windows-unit.xml
       # The report lives outside the checkout so build provenance still sees a clean tree.
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: windows-unit-test-results
@@ -361,7 +361,7 @@ jobs:
               "artifacts": artifacts,
           }
           (output / "build-info.json").write_text(json.dumps(proof, indent=2) + "\n", encoding="utf-8")
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: windows-x64-portable
           path: |
@@ -369,7 +369,7 @@ jobs:
             dist/windows/nd2wsi-viewer-*-windows-x64.zip.sha256
           if-no-files-found: error
           retention-days: 30
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: windows-x64-installer
           path: |
@@ -380,7 +380,7 @@ jobs:
             dist/windows/build-info.json
           if-no-files-found: error
           retention-days: 30
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: windows-x64-release
           path: |
@@ -394,7 +394,7 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 30
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: sdpc-codec-sources-windows-x64
           path: |
@@ -402,25 +402,25 @@ jobs:
             dist/windows/sdpc-codec-sources-windows-x64.zip.sha256
           if-no-files-found: error
           retention-days: 30
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: windows-smoke-fixture
           path: docs/example_cell.nd2
           if-no-files-found: error
           retention-days: 3
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: windows-webview2-bootstrapper
           path: ${{ steps.installer-prereqs.outputs.bootstrapper }}
           if-no-files-found: error
           retention-days: 3
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: windows-build-evidence
           path: dist/windows/build-smoke/
           retention-days: 30
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: windows-installer-evidence
@@ -529,7 +529,7 @@ jobs:
             -ResultsDir dist/windows/verification/installer `
             -WebView2Bootstrapper $bootstrapper[0].FullName `
             -WebView2BootstrapperSha256 $bootstrapperSha
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: windows-verification-${{ matrix.platform }}

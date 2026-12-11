@@ -336,7 +336,7 @@ jobs:
           }
           (output / "build-info.json").write_text(json.dumps(proof, indent=2) + "\n")
           PY
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: macos-arm64-release
           path: |
@@ -348,7 +348,7 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 30
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: macos-build-evidence
@@ -421,14 +421,14 @@ jobs:
         if: github.event_name == 'pull_request'
         run: |
           uv run --frozen python qa/package_mac_beta.py "$RUNNER_TEMP/gui-fixtures" "$GITHUB_WORKSPACE/dist/macos" "$RUNNER_TEMP/nd2wsi-macos-beta-kit.zip"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: github.event_name == 'pull_request'
         with:
           name: macos-beta-kit
           path: ${{ runner.temp }}/nd2wsi-macos-beta-kit.zip
           compression-level: 0
           if-no-files-found: error
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: macos-native-gui-evidence
