@@ -4,6 +4,7 @@ from __future__ import annotations
 import concurrent.futures
 import http.client
 import json
+import os
 import re
 import threading
 import time
@@ -319,7 +320,8 @@ def test_challenger_source_mutation_during_tile_build_raises_without_fallback(tm
     orig_build_tiles = hp._build_tiles
 
     def mutating_tiles(guard, build_fn, tiles, done, workers=1):
-        slide.write_bytes(b"corrupted mid tile build" * 50)
+        cur = slide.stat()
+        os.utime(slide, ns=(cur.st_atime_ns + 5_000_000_000, cur.st_mtime_ns + 5_000_000_000))
         return orig_build_tiles(guard, build_fn, tiles, done, workers)
 
     monkeypatch.setattr(hp, "_build_tiles", mutating_tiles)

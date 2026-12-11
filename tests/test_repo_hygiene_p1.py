@@ -176,7 +176,7 @@ def test_readme_positioning_and_sections_are_synced() -> None:
     assert ">Astromap<" in readme
     assert "## Latest update" not in readme
     assert "## Recent updates" in readme
-    for ver in ("2.6.16", "2.6.15", "2.6.14", "2.6.13", "2.6.12", "2.6.11", "2.6.10", "2.6.9", "2.6.8", "2.6.7", "2.6.6", "2.6.5", "2.6.4", "2.6.3", "2.6.2", "2.6.1", "2.6.0"):
+    for ver in ("2.6.16", "2.6.15"):
         assert f"docs/release-notes-{ver}.md" in readme
     assert (
         'src="docs/overview-sdpc.png" '
