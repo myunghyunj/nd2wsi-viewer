@@ -6,6 +6,8 @@ ManifestSupportedOS all
 ManifestDPIAware true
 
 !include "MUI2.nsh"
+!include "nsDialogs.nsh"
+!include "WordFunc.nsh"
 !include "LogicLib.nsh"
 !include "FileFunc.nsh"
 !include "WinVer.nsh"
@@ -66,7 +68,7 @@ VIAddVersionKey /LANG=1033 "ProductName" "${APP_NAME}"
 VIAddVersionKey /LANG=1033 "ProductVersion" "${APP_VERSION}"
 VIAddVersionKey /LANG=1033 "FileVersion" "${APP_VERSION}"
 VIAddVersionKey /LANG=1033 "FileDescription" "nd2wsi-viewer Setup"
-VIAddVersionKey /LANG=1033 "LegalCopyright" "nd2wsi-viewer contributors"
+VIAddVersionKey /LANG=1033 "LegalCopyright" "nd2wsi-viewer"
 
 !ifdef APP_ICON
   !define MUI_ICON "${APP_ICON}"
@@ -80,6 +82,7 @@ VIAddVersionKey /LANG=1033 "LegalCopyright" "nd2wsi-viewer contributors"
   !define MUI_WELCOMEPAGE_TEXT "View Nikon ND2, Zeiss CZI, Leica LIF, OME-TIFF / TIFF / QPTIFF, Aperio SVS, SDPC, and ND2SVS microscopy slides with nd2wsi-viewer.$\r$\n$\r$\nSetup installs the app for your Windows account without administrator privileges. Close nd2wsi-viewer before continuing.$\r$\n$\r$\nUse 64-bit Windows 10 or Windows 11 on x64 (or Windows Server 2016 or later with Desktop Experience). ARM64 requires Windows 11 and uses x64 emulation.$\r$\n$\r$\nMicrosoft .NET Framework 4.6.2 or later is required. If WebView2 Runtime is missing, Setup can download it from Microsoft using an Internet connection."
 !endif
 !insertmacro MUI_PAGE_WELCOME
+Page custom MaintenancePage MaintenanceLeave
 !insertmacro MUI_PAGE_COMPONENTS
 ; Never silently grey out the Install button on the directory page; validate
 ; path syntax, 64-bit free disk space, and ownership with explicit dialogs on leave.
@@ -945,6 +948,98 @@ FunctionEnd
   !error "Compile this installer with the x86 Unicode NSIS stub"
 !endif
 
+; Interactive maintenance only. Silent /S and explicit /D paths retain their
+; existing validation. Never execute an uninstall command from the registry.
+Var MaintenanceRemove
+Var MaintenanceVersion
+Var MaintenanceFolder
+
+Function MaintenancePage
+  !insertmacro MUI_HEADER_TEXT "Choose an action" "Setup for this Windows account"
+  nsDialogs::Create 1018
+  Pop $0
+  ${If} $0 == error
+    Abort
+  ${EndIf}
+  StrCpy $MaintenanceRemove 0
+  ReadRegStr $MaintenanceFolder HKCU "${UNINSTALL_KEY}" "InstallLocation"
+  ${If} $MaintenanceFolder == ""
+    ${NSD_CreateRadioButton} 0 8u 100% 16u "Install nd2wsi-viewer ${APP_VERSION}"
+    Pop $0
+    ${NSD_Check} $0
+    ${NSD_CreateLabel} 12u 30u 95% 32u "Choose shortcuts and an installation folder on the next pages."
+    Pop $0
+  ${Else}
+    StrCpy $INSTDIR $MaintenanceFolder
+    Call CheckOwnedDirectory
+    ${If} $GuardError != ""
+      MessageBox MB_OK|MB_ICONSTOP "$GuardError"
+      SetErrorLevel 2
+      Quit
+    ${EndIf}
+    ReadINIStr $MaintenanceVersion "$INSTDIR\${MARKER}" "Installation" "Version"
+    ${NSD_CreateLabel} 0 0 100% 32u "Installed version $MaintenanceVersion$\r$\n$INSTDIR"
+    Pop $0
+    ${VersionCompare} "$MaintenanceVersion" "${APP_VERSION}" $1
+    ${If} $1 == 1
+      ${NSD_CreateLabel} 0 36u 100% 22u "A newer version is installed. Use its Setup to reinstall, or cancel to keep it."
+      Pop $0
+    ${Else}
+      ${If} $1 == 0
+        ${NSD_CreateRadioButton} 0 36u 100% 18u "Reinstall nd2wsi-viewer ${APP_VERSION}"
+      ${Else}
+        ${NSD_CreateRadioButton} 0 36u 100% 18u "Upgrade to nd2wsi-viewer ${APP_VERSION}"
+      ${EndIf}
+      Pop $0
+      ${NSD_Check} $0
+    ${EndIf}
+    ${NSD_CreateRadioButton} 0 66u 100% 18u "Remove nd2wsi-viewer $MaintenanceVersion"
+    Pop $MaintenanceRemove
+    ${NSD_CreateLabel} 12u 90u 95% 40u "Removal opens a separate confirmation. Your images, annotations and viewing caches are kept."
+    Pop $0
+  ${EndIf}
+  nsDialogs::Show
+FunctionEnd
+
+Function MaintenanceLeave
+  ${If} $MaintenanceRemove == 0
+    Return
+  ${EndIf}
+  ${NSD_GetState} $MaintenanceRemove $0
+  ${If} $0 != ${BST_CHECKED}
+    ${VersionCompare} "$MaintenanceVersion" "${APP_VERSION}" $1
+    ${If} $1 == 1
+      MessageBox MB_OK|MB_ICONINFORMATION "Select Remove or cancel to keep your newer version."
+      Abort
+    ${EndIf}
+    Return
+  ${EndIf}
+  Call RequireAppClosed
+  Call CheckInstallDirectory
+  ReadRegStr $0 HKCU "${UNINSTALL_KEY}" "ProductId"
+  ReadINIStr $1 "$INSTDIR\${MARKER}" "Installation" "Version"
+  ${If} $GuardError != ""
+  ${OrIf} $InitialInstallFresh != 0
+  ${OrIf} $0 != "${PRODUCT_ID}"
+  ${OrIf} $1 != $MaintenanceVersion
+  ${OrIfNot} ${FileExists} "$INSTDIR\Uninstall.exe"
+    MessageBox MB_OK|MB_ICONSTOP "Setup could not verify the installed app. Check Windows Settings > Apps."
+    Abort
+  ${EndIf}
+  ; Let the installed version show its own confirmation and own the mutex.
+  StrCpy $0 $SetupMutex
+  System::Call 'kernel32::CloseHandle(p r0)'
+  StrCpy $SetupMutex 0
+  ClearErrors
+  Exec '"$INSTDIR\Uninstall.exe"'
+  ${If} ${Errors}
+    Call AcquireSetupMutex
+    MessageBox MB_OK|MB_ICONSTOP "Could not start removal. Try Windows Settings > Apps."
+    Abort
+  ${EndIf}
+  Quit
+FunctionEnd
+
 Function .onInit
   Call InitInstallerLog
   !insertmacro ND2WSI_TRACE "" ".onInit.begin version=${APP_VERSION} instdir=$INSTDIR exepath=$EXEPATH"
@@ -1554,6 +1649,13 @@ Section "nd2wsi-viewer (required)" SecApplication
   ; its own uninstaller from a temporary copy so stale files from the prior
   ; release are removed while user-created files are preserved.
   ${If} $ExistingUpgrade == 1
+    ReadINIStr $0 "$INSTDIR\${MARKER}" "Installation" "Version"
+    ${VersionCompare} "$0" "${APP_VERSION}" $1
+    ${If} $1 == 1
+      MessageBox MB_OK|MB_ICONSTOP "A newer version is already installed." /SD IDOK
+      SetErrorLevel 2
+      Abort
+    ${EndIf}
     !insertmacro ND2WSI_TRACE "" "SecApplication.upgrade.begin instdir=$INSTDIR"
     DetailPrint "Removing previous nd2wsi-viewer version before upgrading..."
     InitPluginsDir

@@ -150,9 +150,11 @@ UninstallState=
 
 An initial installation requires an empty or nonexistent destination; an
 unrecognized nonempty folder is refused before any app file is written.
-Reinstallation accepts only the same version's marker together with its matching
-uninstall registry location. Uninstall the previous installation before changing
-version or location; user-created files are retained.
+Interactive Setup detects the registered per-user folder. It offers Install
+on a new system, Upgrade for older versions, and Reinstall for the same version.
+Remove starts the installed uninstaller with its own confirmation after checking
+the product, folder, marker and file paths. Setup refuses downgrades. To move
+the app, remove it first and choose a new empty folder.
 
 The ownership marker, `Uninstall.exe` (staged via a unique same-folder temp file
 and replaced atomically with `MoveFileExW`), and uninstall registry records are

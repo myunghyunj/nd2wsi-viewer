@@ -42,9 +42,11 @@ Use Windows Settings > Apps, or Uninstall nd2wsi-viewer in the Start Menu.
 Uninstall removes only manifest-listed payload files, empty payload folders,
 installer shortcuts, and its own HKCU uninstall and OpenWithProgids entries.
 User-added images, annotations, caches, and other user files are kept.
-Run the same Setup again to reinstall the same version in its registered
-folder. Before switching between different installed versions, close the viewer
-and uninstall the previous version first. If retained user files leave the old
+Close the viewer and open Setup. Choose Install for a first installation,
+Upgrade for an older installed version, or Reinstall for the same version.
+Setup finds the registered folder automatically. Choose Remove to open the
+installed version's confirmation screen. A newer version cannot be downgraded.
+If retained user files leave the old
 app folder nonempty, choose a new empty installation folder; never delete
 research data to satisfy Setup. Keep nd2wsi-viewer.exe beside _internal.
 
