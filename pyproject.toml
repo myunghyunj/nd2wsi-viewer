@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nd2wsi-viewer"
-version = "2.6.16"
+version = "2.6.17"
 description = "Local whole-slide and confocal microscopy viewer for Nikon ND2, Zeiss CZI, Leica LIF, OME-TIFF, Aperio SVS, and SDPC, with native-value ROI export"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -32,7 +32,7 @@ Changelog = "https://github.com/myunghyunj/nd2wsi-viewer/releases"
 
 [project.optional-dependencies]
 legacy = ["nd2[legacy]"]
-test = ["pytest>=7", "pytest-xdist>=3.6", "ruff==0.17.3"]
+test = ["imagecodecs>=2023.9", "pyyaml>=6", "pytest>=7", "pytest-xdist>=3.6", "ruff==0.17.3"]
 nd2export = ["limnd2>=0.4"]
 app = ["pywebview>=6.0"]
 svs = ["imagecodecs>=2023.9"]

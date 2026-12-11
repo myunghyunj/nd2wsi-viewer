@@ -56,6 +56,7 @@ from .annotation_sidecars import (
     annotations_sidecar,
     confocal_annotations_sidecar,
     plate_annotations_sidecar,
+    source_basename,
 )
 from .annotation_workspace import AnnotationConflict, annotation_source, source_identity
 from .astromap_export import (
@@ -1285,7 +1286,7 @@ def make_handler(
             series_count, series_index, series_list = _inspect_slide_series(st)
             return {
                 "source_identity": source_identity(annotation_source(st)),
-                "name": meta["source"],
+                "name": source_basename(meta["source"]),
                 **({"window": registry.window_session.as_dict()} if registry.window_session is not None else {}),
                 "width": lv0["width"],
                 "height": lv0["height"],

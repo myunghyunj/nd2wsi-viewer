@@ -269,8 +269,14 @@ def prepare_export(
         raise ExportRequestError(f"level {level} out of range") from None
     lw, lh = entry["width"], entry["height"]
     x, y, w, h = qi("x"), qi("y"), qi("w"), qi("h")
-    x, y = max(0, min(x, lw - 1)), max(0, min(y, lh - 1))
-    w, h = max(1, min(w, lw - x)), max(1, min(h, lh - y))
+    if w < 1 or h < 1:
+        raise ExportRequestError("ROI width and height must be at least one pixel")
+    # Intersect the original half-open bounds before moving the origin.
+    right, bottom = min(lw, x + w), min(lh, y + h)
+    x, y = max(0, x), max(0, y)
+    w, h = right - x, bottom - y
+    if w < 1 or h < 1:
+        raise ExportRequestError("ROI is outside the image")
     scale_bar = fmt == "svg" or (query.get("scalebar") or ["0"])[0] == "1"
     if scale_bar and fmt not in ("svg", "jpg", "jpeg"):
         raise ExportRequestError("Scale bar export supports SVG and JPEG")

@@ -684,11 +684,12 @@ def test_recent_files_agent_exclusion_dedup_cap_and_unmounted_volumes(
 # ---------------------------------------------------------------------------
 
 
-def test_export_roi_tiff_emits_compliant_ome_xml_and_preserves_pixels(tmp_path: Path):
+@pytest.mark.parametrize("folder", ["/private-study/", "C:\\private-study\\"])
+def test_export_roi_tiff_emits_compliant_ome_xml_and_preserves_pixels(tmp_path: Path, folder):
     rng = np.random.default_rng(42)
     raw = rng.integers(0, 60000, size=(3, 96, 140), dtype=np.uint16)
     attrs = _make_fluor_attrs(
-        source_name="원본_실험.nd2",
+        source_name=folder + "원본_실험.nd2",
         dtype="uint16",
         width=140,
         height=96,
@@ -713,6 +714,7 @@ def test_export_roi_tiff_emits_compliant_ome_xml_and_preserves_pixels(tmp_path: 
         assert tf.is_ome is True
         ome_xml = tf.ome_metadata
         assert ome_xml is not None
+        assert "private-study" not in ome_xml
         arr = tf.asarray()
         np.testing.assert_array_equal(arr, raw[[0, 2, 1], 8:78, 10:110])
 

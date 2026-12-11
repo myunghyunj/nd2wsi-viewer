@@ -13,12 +13,13 @@ import math
 import re
 import uuid
 from collections.abc import Iterator, Sequence
-from pathlib import Path
 from typing import Any
 from xml.sax.saxutils import escape as _xml_escape
 from xml.sax.saxutils import quoteattr as _xml_quoteattr
 
 import numpy as np
+
+from .annotation_sidecars import source_basename
 
 _XML_ILLEGAL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
 
@@ -190,7 +191,7 @@ def _build_roi_ome_xml(
     r = _render_module()
     ome_type = ome_pixel_type(dtype)
 
-    clean_source = r._clean_xml_text(Path(source_name).name or source_name)
+    clean_source = r._clean_xml_text(source_basename(source_name))
     clean_desc = r._clean_xml_text(summary_description)
     omero_channels = (attrs.get("omero") or {}).get("channels") or []
     default_colors: list[tuple[int, int, int]] = []
@@ -283,7 +284,7 @@ def export_roi_tiff(
     meta = attrs["nd2wsi"]
     # TIFF ImageDescription is ASCII, unlike the file path and HTTP download
     # name. Keep non-ASCII source names recoverable without rejecting exports.
-    raw_source = str(meta["source"])
+    raw_source = source_basename(meta["source"])
     source_description = raw_source.encode("ascii", "backslashreplace").decode("ascii")
     lv = r.level_entry(meta["levels"], level)
     level_path = lv["path"]

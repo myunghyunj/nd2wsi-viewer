@@ -200,6 +200,8 @@ def test_window_slide_cannot_close_during_transmission_and_lease_releases_on_dis
     ({"level": "inf"}, "invalid level"),
     ({"x": "invalid"}, "could not convert string to float"),
     ({"w": "nan"}, "invalid w"),
+    ({"w": 0}, "at least one pixel"),
+    ({"x": -10}, "outside the image"),
     ({"format": "bmp"}, "unknown format bmp"),
     ({"format": "png", "scalebar": 1}, "Scale bar export supports SVG and JPEG"),
     ({"c": "abc"}, "invalid channel list c='abc'"),
@@ -332,7 +334,11 @@ def test_persisted_native_exports_roundtrip_original_values_at_requested_level(
 def test_original_reduction_matches_converter_rounding_odd_edges_and_collapsed_axes(persisted_correction):
     st, expected = persisted_correction
     for level in (1, 2, 8):
-        plan = prepare_export(st, query(level=level), resolve_frame=_frame_args)
+        # The deepest level has only one row. Request the entire valid level.
+        _, height, width = expected[str(level)].shape
+        params = query(level=level, x=0, y=0, w=width, h=height)
+        plan = prepare_export(st, params, resolve_frame=_frame_args)
+        assert (plan.w, plan.h) == (width, height)
         actual = plan.root[str(level)][:, :, :]
         np.testing.assert_array_equal(actual, expected[str(level)])
     assert expected["2"][0, 0, 0] == 0
@@ -347,3 +353,19 @@ def test_native_export_requires_original_source_when_corrected_cache_is_degraded
     with pytest.raises(ExportRequestError, match="reopen the original ND2"):
         prepare_export(st, query(format=fmt, level=2), resolve_frame=_frame_args)
     assert prepare_export(st, query(format="png"), resolve_frame=_frame_args).root is st.root
+
+
+@pytest.mark.parametrize("params", [
+    {"x": 80}, {"x": -10}, {"y": 60}, {"y": -20},
+    {"w": 0}, {"h": 0}, {"w": -1}, {"h": -1},
+])
+def test_reject_empty_export(params):
+    with pytest.raises(ExportRequestError, match="ROI"):
+        request(**params)
+
+
+@pytest.mark.parametrize("fmt", ["nd2", "tiff", "png", "jpeg"])
+def test_export_clips_original_rectangle(fmt):
+    export = request(x=-4, y=-3, format=fmt)
+    assert (export.x, export.y, export.w, export.h) == (0, 0, 6, 17)
+    assert export.filename.endswith("_x0_y0_6x17")
