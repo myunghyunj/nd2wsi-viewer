@@ -84,7 +84,7 @@ jobs:
       - name: Restore or look up the pinned SDPC decoder build
         id: sdpc-codec-cache
         if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref_type == 'branch')
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ${{ runner.temp }}/sdpc-codec
           key: sdpc-codec-v1-${{ runner.os }}-${{ runner.arch }}-py${{ steps.python.outputs.python-version }}-${{ hashFiles('packaging/build_sdpc_codec.py', 'packaging/verify_sdpc_codec.py', 'packaging/SDPC-CODEC-NOTICE.txt') }}
@@ -458,7 +458,7 @@ jobs:
                   output.write("staged=true\n")
       - name: Save the source-built SDPC decoder
         if: steps.sdpc-codec-stage.outputs.staged == 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: ${{ runner.temp }}/sdpc-codec
           key: ${{ steps.sdpc-codec-cache.outputs.cache-primary-key }}
