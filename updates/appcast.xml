@@ -4,6 +4,22 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <channel>
         <title>nd2wsi-viewer</title>
         <item>
+            <title>2.6.17</title>
+            <pubDate>Fri, 11 Dec 2026 22:15:47 GMT</pubDate>
+            <sparkle:version>2.6.17</sparkle:version>
+            <sparkle:shortVersionString>2.6.17</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description><![CDATA[<h2>Export fixes</h2>
+<ul>
+<li>Crops at slide edges include only overlapping pixels. Empty and off-slide selections report an error.</li>
+<li>OME-Zarr exports preserve dotted sample names such as case.01 and case.02.</li>
+<li>OME-TIFF and measurement CSV exports omit local source folders.</li>
+</ul>
+<p><a href="https://github.com/myunghyunj/nd2wsi-viewer/blob/v2.6.17/docs/release-notes-2.6.17.md">Full release notes</a></p>]]></description>
+            <enclosure url="https://github.com/myunghyunj/nd2wsi-viewer/releases/download/v2.6.17/nd2wsi-viewer-2.6.17-macos-arm64.dmg" length="136315443" type="application/octet-stream" sparkle:edSignature="sxY7LtpJtAmPI5bHU9QTTL3BzCBllfoXFETJPnLTJUsEkKHvPbTn9e7cLKqB0tcU/UzrIi9K47eyqNBTmoK3CQ=="></enclosure>
+        </item>
+        <item>
             <title>2.6.16</title>
             <pubDate>Thu, 10 Dec 2026 01:20:00 GMT</pubDate>
             <sparkle:version>2.6.16</sparkle:version>
@@ -786,6 +802,6 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
         </item>
     </channel>
 </rss><!-- sparkle-signatures:
-edSignature: zT1DRnWYd9F4stK8HufzbIKd+mQadnF4E2sZzk9jRHZEwUMWnOJ27t7UPRoDWDRvH2mIPPB2s+W8yUGxiLSKBw==
-length: 83328
+edSignature: HffYAjr2EwJO3mxg0lfrRnPaVGyHtoo+08Apj+DuDSZJkqr1fHVePQ5JLqeG651jDTKA/7jTIFjX2bU1q0QWAA==
+length: 84530
 -->
