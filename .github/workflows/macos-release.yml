@@ -45,7 +45,7 @@ jobs:
         run: |
           [[ "$REQUESTED_REF" =~ ^[0-9a-f]{40}$ ]] || { echo 'ref must be a full lowercase commit SHA' >&2; exit 1; }
           [[ "$(uname -m)" == arm64 ]] || { echo 'A native arm64 runner is required' >&2; exit 1; }
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.ref }}
           persist-credentials: false
@@ -368,7 +368,7 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.ref }}
           persist-credentials: false
