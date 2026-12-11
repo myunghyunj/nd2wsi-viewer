@@ -39,7 +39,7 @@ jobs:
         run: |
           if ($env:REQUESTED_REF -cnotmatch '^[0-9a-f]{40}$') { throw 'ref must be a full lowercase commit SHA' }
           if ((git rev-parse HEAD) -ne $env:REQUESTED_REF) { throw 'Checked out the wrong commit' }
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         id: python
         with:
           python-version: '3.13.14'

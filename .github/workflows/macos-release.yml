@@ -56,7 +56,7 @@ jobs:
           git show -s --format=fuller HEAD > dist/macos/build-evidence/source-commit.txt
           sw_vers > dist/macos/build-evidence/runner.txt
           uname -a >> dist/macos/build-evidence/runner.txt
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.13.14'
           architecture: arm64
