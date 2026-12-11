@@ -20,6 +20,7 @@
 
 ## Recent updates
 
+- **[Windows Setup and export fixes (2.6.17)](docs/release-notes-2.6.17.md).** Install, upgrade, reinstall or remove the viewer from one EXE. Crops stop at the slide boundary and OME-Zarr exports keep sample numbers.
 - **2D quadrature phase-tracking Shading Correction (`2.6.16`).** Upgrade retrospective BF-free fluorescence Shading Correction (`FITC` / `CY3`) to a 2D quadrature harmonic + conservative dark-pedestal model (`BF_free_qhd_2d_affine/1`) with $C^2$ bicubic patch splines and `32`-pixel `sinc` deconvolution, removing 2D tile grids and stage-drifted seam bands across both X and Y axes while keeping `DAPI` / `BF` bit-identical and preserving read compatibility with existing `BF_free_consensus/1` `.nd2svs` caches. [2.6.16 release notes](docs/release-notes-2.6.16.md).
 - **Initial pyramidal cache Shading Correction prompt (`2.6.15`).** Prompt Yes/No before initial pyramidal cache generation on uncached eligible ND2 scans (both on the start screen and when adding tabs, and individually per eligible file when opening multiple files at once), automatically falling back to a regular pyramid if no valid pattern is detected (`unchanged`), **No** is selected, or the prompt is dismissed. [2.6.15 release notes](docs/release-notes-2.6.15.md).
 
@@ -31,10 +32,10 @@
 
 | Platform | Download | Requirements |
 | --- | --- | --- |
-| macOS (2.6.16) | [DMG](https://github.com/myunghyunj/nd2wsi-viewer/releases/download/v2.6.16/nd2wsi-viewer-2.6.16-macos-arm64.dmg) | Apple silicon · macOS 14 or later |
-| Windows (2.6.14) | [Installer](https://github.com/myunghyunj/nd2wsi-viewer/releases/download/v2.6.14/nd2wsi-viewer-2.6.14-windows-x64-setup.exe) · [Portable ZIP](https://github.com/myunghyunj/nd2wsi-viewer/releases/download/v2.6.14/nd2wsi-viewer-2.6.14-windows-x64.zip) | Windows 11 (x64, or ARM64 via x64 emulation) · WebView2 |
+| macOS (2.6.17) | [DMG](https://github.com/myunghyunj/nd2wsi-viewer/releases/download/v2.6.17/nd2wsi-viewer-2.6.17-macos-arm64.dmg) | Apple silicon · macOS 14 or later |
+| Windows (2.6.17) | [Installer](https://github.com/myunghyunj/nd2wsi-viewer/releases/download/v2.6.17/nd2wsi-viewer-2.6.17-windows-x64-setup.exe) · [Portable ZIP](https://github.com/myunghyunj/nd2wsi-viewer/releases/download/v2.6.17/nd2wsi-viewer-2.6.17-windows-x64.zip) | Windows 11 (x64, or ARM64 via x64 emulation) · WebView2 |
 
-On macOS, drag the app into **Applications**; on first launch, choose **System Settings → Privacy & Security → Open Anyway** once (ad-hoc signed; signed Sparkle updates run from **nd2wsi-viewer → Check for Updates…** thereafter). On Windows, run the per-user **Installer** (no administrator prompt) or extract the entire **Portable ZIP** keeping `_internal` beside `nd2wsi-viewer.exe`, and allow the SmartScreen unsigned-publisher prompt if shown (verify against the accompanying `.sha256` checksum). See the [installation guide](docs/user-guide.md#get-started).
+On macOS, drag the app into **Applications**; on first launch, choose **System Settings → Privacy & Security → Open Anyway** once (ad-hoc signed, manual download for 2.6.17). On Windows, close the viewer and open **Installer**. Choose **Install**, **Upgrade** or **Reinstall** as offered. Choose **Remove** to open the uninstall confirmation. For a portable copy, extract the entire **Portable ZIP** keeping `_internal` beside `nd2wsi-viewer.exe`, and allow the SmartScreen unsigned-publisher prompt if shown (verify against the accompanying `.sha256` checksum). See the [installation guide](docs/user-guide.md#get-started).
 
 Click the start screen, drop a slide into the window, use **+**, or pick from **Recent**. Tiled **SVS**, **SDPC**, pyramidal **OME-TIFF / TIFF**, **ND2SVS**, **JPG**, and **PNG** files open directly; stitched **ND2**, **CZI**, and **LIF** scans prepare a reusable `.nd2svs` viewing cache on first open.
 
