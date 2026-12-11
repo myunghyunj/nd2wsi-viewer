@@ -86,20 +86,15 @@ Click the **cloud** in the top toolbar to float the current fluorescence slide o
 
 ![Fluorescence whole-slide scan before and after 2D shading correction](docs/shading-correction-current.png)
 
-*FITC, CY3 and DAPI fluorescence composite rendered with identical display
-settings before and after 2D quadrature shading correction (`v2.6.16`); DAPI is
-unchanged.*
+*FITC, CY3 and DAPI composite with the same display settings before and after
+correction; DAPI is unchanged.*
 
-Reduce 2D grid-like shadows and stage-drifted seam bands from uneven
-illumination on single-frame stitched **ND2** scans by fitting a 2D quadrature
-harmonic and conservative dark-pedestal illumination field across both X and Y
-axes. Supported **FITC** and **CY3** channels are corrected independently from
-the slide's fluorescence while **BF** and **DAPI** remain bit-identical, and
-unshaded channels abstain cleanly. Apply it from the initial pyramidal cache
-prompt or the toolbar **Shading Correction** button, revert anytime with
-**Revoke**, and rely on raw **ND2 / TIFF** exports and pixel readouts always
-retaining original source values.
-[Method and validation limits](docs/shading-correction-validation.md).
+Reduce the grid of shadows left by uneven illumination in single-frame stitched
+**ND2** scans, along both tile directions. **FITC** and **CY3** are corrected; **BF**
+and **DAPI** stay untouched, and a channel without a visible pattern is left
+as is. Undo it anytime with **Revoke**; raw **ND2 / TIFF** exports and pixel
+readouts always keep the original values.
+[How it works and its limits](docs/shading-correction-validation.md).
 
 ## Your files stay local
 
