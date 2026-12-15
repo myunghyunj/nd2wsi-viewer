@@ -62,6 +62,58 @@ slides or normalise a time series.
 
 ## What the development checks show
 
+### 11-scan generality benchmark: Raw vs. BaSiC vs. Ours (2D QHD)
+
+Eleven unique anonymized single-frame stitched fluorescence **ND2** whole-slide
+acquisitions (`uint16`, `~0.660 µm/px`; eight 4-channel `FITC`/`CY3`/`DAPI`/`BF`
+scans and three 3-channel `FITC`/`DAPI`/`BF` scans) were benchmarked across
+**Raw**, **BaSiC**
+([Peng, T. et al., *Nature Communications* 8, 14836, 2017](https://doi.org/10.1038/ncomms14836)),
+and **Ours (2D QHD)** (`nd2wsi/bffree_qhd.py`, `BF_free_qhd_2d_affine/1`).
+**Scans 1–3** are rendered in the [README](../README.md#shading-correction)
+comparison figure with anonymized provenance in
+[shading-correction-current.json](shading-correction-current.json).
+
+- **Fair Virtual-Tile BaSiC protocol (`basicpy 2.0.0`):** Because stitched
+  whole-slide ND2 mosaics no longer retain separate un-stitched camera tiles,
+  official `basicpy==2.0.0` was evaluated with `get_darkfield=False`
+  (multiplicative flat-field estimation without false dark-offset subtraction on
+  elevated hydrogel floors), using each slide's oracle highest-SNR tile pitch
+  `(Px, Py)`, phase-locked seam alignment (cropping the mosaic to exact
+  integer-tile boundaries), and dark fiducial/void masking so dark slide
+  borders do not bias the flat-field template.
+- **Symmetric metrics (`8 × 8` block means):**
+  - *1D Harmonic Suppression (dB)*: reduction in periodic tile-frequency
+    harmonic power along X and Y axes (`raw_snr >= 10`), averaged over eligible
+    axes and channels per scan.
+  - *2D Tile Shading Reduction (%)*: percentage reduction in 2D quadrant-folded
+    mean-tile shading RMS after removing the separable macro tissue baseline.
+
+| Scan | Native shape `(H × W)` | Target channels | Reference pitch `(Px, Py)` px | BaSiC 1D Supp. | **Ours 1D Supp.** | BaSiC 2D Red. | **Ours 2D Red.** |
+| :--- | :---: | :--- | :---: | :---: | :---: | :---: | :---: |
+| **Scan 1 (README row 1)** | `22,520 × 43,360` | FITC/CY3 | `(1798, 1702)` | +21.70 dB | **+23.28 dB** | 82.9% | **89.8%** |
+| **Scan 2 (README row 2)** | `12,954 × 26,813` | FITC/CY3 | `(1774, 1838)` | +14.34 dB | **+16.15 dB** | 71.2% | **88.3%** |
+| **Scan 3 (README row 3)** | `21,733 × 25,050` | FITC | `(1792, 1868)` | +9.12 dB | **+12.62 dB** | 60.6% | **79.3%** |
+| **Scan 4** | `17,331 × 11,428` | FITC/CY3 | `(1612, 1708)` | +13.98 dB | **+15.29 dB** | 85.4% | **92.6%** |
+| **Scan 5** | `25,009 × 23,611` | FITC | `(1772, 1792)` | +9.85 dB | **+12.01 dB** | 77.0% | **84.3%** |
+| **Scan 6** | `16,592 × 28,289` | FITC/CY3 | `(1708, 1871)` | +6.06 dB | **+11.77 dB** | 43.9% | **82.8%** |
+| **Scan 7** | `20,552 × 35,254` | FITC/CY3 | `(1844, 1858)` | +12.07 dB | +11.60 dB | 76.0% | 69.2% |
+| **Scan 8** | `18,471 × 26,912` | FITC/CY3 | `(1791, 1876)` | +10.18 dB | +9.96 dB | 68.1% | **75.7%** |
+| **Scan 9** | `16,183 × 23,159` | FITC/CY3 | `(1765, 1786)` | +7.58 dB | **+8.74 dB** | 50.3% | **64.6%** |
+| **Scan 10** | `23,371 × 14,812` | FITC | `(1829, 1794)` | +4.58 dB | **+6.40 dB** | 53.0% | **71.4%** |
+| **Scan 11** | `19,680 × 26,196` | FITC/CY3 (`CY3` abstained) | `(1723, 1805)` | +2.83 dB | **+5.06 dB** | 41.0% | 37.9% |
+| **Mean (11 scans; 9/11 1D · 9/11 2D wins)** | — | — | — | +10.21 dB | **+12.08 dB** | 64.5% | **76.0%** |
+
+- **Why 2D QHD outperforms a stationary flat-field on stitched mosaics:** Even
+  when BaSiC is given the oracle tile pitch and seam alignment, a single static
+  flat-field template cannot follow non-rigid stage drift, subtle tile-pitch
+  shifts, or locally varying seam-band amplitudes across tens of thousands of
+  pixels (visible as residual horizontal bands on Scan 2 and vertical stripes on
+  Scan 3). 2D QHD tracks spatially varying quadrature phase and amplitude along
+  both axes plus warped-phase 2D corner cross modes, requires no external tile
+  pitch, keeps `DAPI` and `BF` bit-identical, and abstains conservatively on
+  borderline channels (e.g., Scan 11 `CY3`).
+
 ### Whole-slide benchmark (`v2.6.15` 1D Consensus vs `v2.6.16` 2D QHD)
 
 Three anonymized single-frame stitched 4-channel (`FITC`, `CY3`, `DAPI`, `BF`,
@@ -73,11 +125,10 @@ and **1,989,096,032** `BF` pixels). Zero `DAPI` or `BF` pixels changed under
 either method, all outputs were finite with gains in `[0.5, 2.0]`, and all
 source files and existing caches remained untouched.
 
-**Slide 1** (rendered in the [README](../README.md#shading-correction) figure;
-provenance in [shading-correction-current.json](shading-correction-current.json))
-exhibits severe 2D checkerboard shading across both axes; **Slide 2** has mild
-X-only green background banding with unshaded `CY3`; **Slide 3** has only faint
-(~1.7% RMS) background striping and acts as a near-unshaded abstention check.
+**Slide 1** (corresponding to Scan 1 above) exhibits severe 2D checkerboard
+shading across both axes; **Slide 2** has mild X-only green background banding
+with unshaded `CY3`; **Slide 3** has only faint (~1.7% RMS) background striping
+and acts as a near-unshaded abstention check.
 
 | Slide | Channel | Method | Fit (s) | Native Apply (s) | Accepted Periods `(Px, Py)` px | Gain `[min, max]` | 2D Harmonic Suppression (Total / X / Y) | Mean-Tile RMS (RAW → Post) | Tile p2p / Seam Red. | Grad Corr vs RAW | Signal Sum Ratio |
 | :--- | :---: | :--- | :---: | :---: | :---: | :---: | :--- | :---: | :---: | :---: | :---: |

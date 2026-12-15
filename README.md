@@ -85,17 +85,22 @@ Click the **cloud** in the top toolbar to float the current fluorescence slide o
 
 ### Shading correction
 
-![Fluorescence whole-slide scan before and after 2D shading correction](docs/shading-correction-current.png)
+![Three representative fluorescence whole-slide scans comparing Raw, BaSiC (Peng et al., Nat. Commun. 2017), and our 2D QHD shading correction](docs/shading-correction-current.png)
 
-*FITC, CY3 and DAPI composite with the same display settings before and after
-correction; DAPI is unchanged.*
+*Three representative stitched ND2 scans comparing **Raw**, **BaSiC**
+([Peng et al., *Nature Communications* 8, 14836, 2017](https://doi.org/10.1038/ncomms14836);
+`basicpy 2.0.0` on seam-aligned virtual tiles), and **Ours (2D QHD)** under
+identical per-slide display LUTs (`DAPI` and `BF` unchanged). Across 11
+whole-slide ND2 scans, 2D QHD outperforms BaSiC on 9/11 scans (mean
+**+12.1 dB vs. +10.2 dB** 1D harmonic suppression; **76.0% vs. 64.5%** 2D tile
+shading reduction).*
 
-Reduce the grid of shadows left by uneven illumination in single-frame stitched
-**ND2** scans, along both tile directions. **FITC** and **CY3** are corrected; **BF**
-and **DAPI** stay untouched, and a channel without a visible pattern is left
-as is. Undo it anytime with **Revoke**; raw **ND2 / TIFF** exports and pixel
-readouts always keep the original values.
-[How it works and its limits](docs/shading-correction-validation.md).
+Reduce the 2D grid of shadows and drifted tile-seam bands left by uneven
+illumination in single-frame stitched **ND2** scans, along both tile directions.
+**FITC** and **CY3** are corrected; **BF** and **DAPI** stay untouched, and a
+channel without a visible pattern is left as is. Undo it anytime with **Revoke**;
+raw **ND2 / TIFF** exports and pixel readouts always keep the original values.
+[How it works, full 11-scan benchmark, and limits](docs/shading-correction-validation.md).
 
 ## Your files stay local
 
