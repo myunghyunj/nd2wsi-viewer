@@ -30,8 +30,8 @@ from scipy.ndimage import (
     gaussian_filter,
     gaussian_filter1d,
     maximum_filter,
+    median_filter,
     minimum_filter,
-    uniform_filter1d,
 )
 from scipy.optimize import minimize_scalar
 from scipy.signal import detrend, find_peaks
@@ -320,12 +320,41 @@ def estimate_conservative_dark_pedestal(img32: np.ndarray) -> tuple[float, np.nd
     return d_hat, fg_mask, {"mode": "empty_glass_pedestal", "dark_offset": d_hat}
 
 
+def _clean_inlier_mask(img: np.ndarray, d_c: float, fg: np.ndarray) -> np.ndarray:
+    """Exclude localized dark fiducial marks or dead voids without dropping bimodal background."""
+    fg_b = np.asarray(fg, dtype=bool)
+    n_fg = int(fg_b.sum())
+    if n_fg < 64:
+        return fg_b
+    a = np.asarray(img, dtype=np.float64)
+    vals = np.maximum(a[fg_b] - float(d_c), 1e-6)
+    log_v = np.log(vals)
+    med_l = float(np.median(log_v))
+    mad_l = 1.4826 * float(np.median(np.abs(log_v - med_l)))
+    dark_thr = med_l - max(0.85, 4.5 * mad_l)
+    log_all = np.log(np.maximum(a - float(d_c), 1e-6))
+    clean = fg_b & (log_all >= dark_thr)
+    if int(clean.sum()) >= int(0.70 * n_fg):
+        return clean
+    return fg_b
+
+
+def _winsorize_1d(arr: np.ndarray, mask: np.ndarray | None = None, k_mad: float = 4.0) -> np.ndarray:
+    a = np.asarray(arr, dtype=np.float64)
+    vals = a[mask] if (mask is not None and np.any(mask)) else a
+    if vals.size < 8:
+        return a.copy()
+    med = float(np.median(vals))
+    mad = max(1.4826 * float(np.median(np.abs(vals - med))), 1e-6)
+    return np.clip(a - med, -k_mad * mad, k_mad * mad)
+
+
 def _strip_profiles_along_axis(
     log_img: np.ndarray,
     fg_mask: np.ndarray,
     axis: str,
     n_strips: int = 8,
-) -> tuple[list[np.ndarray], list[float]]:
+) -> tuple[list[np.ndarray], list[np.ndarray], list[float]]:
     checkpoint()
     img = log_img if axis == "x" else log_img.T
     msk = fg_mask if axis == "x" else fg_mask.T
@@ -333,8 +362,9 @@ def _strip_profiles_along_axis(
     n_s = max(2, min(int(n_strips), max(2, h_orth // 4)))
     edges = np.linspace(0, h_orth, n_s + 1, dtype=int)
     profiles: list[np.ndarray] = []
+    valid_masks: list[np.ndarray] = []
     strip_centers: list[float] = []
-    hp_win = min(max(17, (w_per // 3) | 1), 129)
+    hp_win = min(max(31, (w_per // 3) | 1), 129)
 
     for b in range(n_s):
         r0, r1 = int(edges[b]), int(edges[b + 1])
@@ -351,10 +381,19 @@ def _strip_profiles_along_axis(
         if float(fin.mean()) < 0.30 or int(fin.sum()) < 22:
             continue
         if fin.all():
-            macro = uniform_filter1d(prof, size=hp_win, mode="nearest")
+            macro = median_filter(prof, size=hp_win, mode="nearest")
             p_hp = detrend(prof - macro, type="linear")
+            sup = np.ones(w_per, dtype=bool)
+        elif float(fin.mean()) >= 0.65:
+            idx = np.arange(w_per, dtype=np.float64)
+            prof_i = np.interp(idx, idx[fin], prof[fin])
+            macro = median_filter(prof_i, size=hp_win, mode="nearest")
+            p_hp = np.where(fin, prof_i - macro, 0.0)
+            p_hp[fin] = detrend(p_hp[fin], type="linear")
+            sup = fin.copy()
         else:
             p_hp = np.zeros(w_per, dtype=np.float64)
+            sup = np.zeros(w_per, dtype=bool)
             padded = np.concatenate([[False], fin, [False]])
             starts = np.flatnonzero(~padded[:-1] & padded[1:])
             stops = np.flatnonzero(padded[:-1] & ~padded[1:])
@@ -371,15 +410,17 @@ def _strip_profiles_along_axis(
                 pv_q = pv - poly2
                 win_loc = min(hp_win, max(15, (len(pv) // 3) | 1))
                 p_hp[c0:c1] = detrend(
-                    pv_q - uniform_filter1d(pv_q, size=win_loc, mode="nearest"),
+                    pv_q - median_filter(pv_q, size=win_loc, mode="nearest"),
                     type="linear",
                 )
+                sup[c0:c1] = True
                 used_bins += c1 - c0
             if used_bins < 20:
                 continue
         profiles.append(p_hp)
+        valid_masks.append(sup)
         strip_centers.append(0.5 * (r0 + r1 - 1))
-    return profiles, strip_centers
+    return profiles, valid_masks, strip_centers
 
 
 def _fit_harmonic_1d_huber(
@@ -401,6 +442,7 @@ def _fit_harmonic_1d_huber(
         cols.append(np.sin(ang))
     design = np.column_stack(cols)
     beta = np.linalg.lstsq(design, prof, rcond=None)[0]
+    w = np.ones(n, dtype=np.float64)
     for _ in range(n_iter):
         res = prof - design @ beta
         scale = max(1.4826 * float(np.median(np.abs(res - np.median(res)))), 1e-6)
@@ -413,9 +455,13 @@ def _fit_harmonic_1d_huber(
     phasors = c_vec - 1j * s_vec
     wave = design[:, 2:] @ beta[2:]
     wave -= wave.mean()
-    nuis = design[:, :2] @ np.linalg.lstsq(design[:, :2], prof, rcond=None)[0]
-    base_var = float(np.mean((prof - nuis) ** 2))
-    res_var = float(np.mean((prof - design @ beta) ** 2))
+    # Consistent Huber-weighted R^2 (nuisance design[:, :2] uses exact same IRLS weights w)
+    w2 = w * w
+    beta_n = np.linalg.lstsq(design[:, :2] * w[:, None], prof * w, rcond=None)[0]
+    nuis = design[:, :2] @ beta_n
+    w_sum = max(float(np.sum(w2)), 1e-12)
+    base_var = float(np.sum(w2 * (prof - nuis) ** 2)) / w_sum
+    res_var = float(np.sum(w2 * (prof - design @ beta) ** 2)) / w_sum
     r2 = float(np.clip(1.0 - res_var / max(base_var, 1e-20), 0.0, 1.0))
     return phasors, wave, r2
 
@@ -439,7 +485,7 @@ def discover_periodic_axes_patch_welch(
         "y": bin32_centers(native_shape_yx[0])[:fit_h] / float(DOWNSAMPLE),
     }
 
-    strips_cache: dict[tuple[int, str], tuple[list[np.ndarray], list[float]]] = {}
+    strips_cache: dict[tuple[int, str], tuple[list[np.ndarray], list[np.ndarray], list[float]]] = {}
     welch_cache: dict[tuple[int, str], tuple[np.ndarray, np.ndarray]] = {}
     proposals_by_ax: dict[str, list[float]] = {"x": [], "y": []}
 
@@ -450,7 +496,8 @@ def discover_periodic_axes_patch_welch(
         fg = fg_by_row[row][:fit_h, :fit_w]
         if float(fg.mean()) < 0.08:
             continue
-        eps = max(1e-3, 0.01 * float(np.median(np.maximum(img[fg] - d_c, 1e-3))))
+        clean = _clean_inlier_mask(img, d_c, fg)
+        eps = max(1e-3, 0.01 * float(np.median(np.maximum(img[clean] - d_c, 1e-3))))
         log_img = np.log(np.maximum(img - d_c, eps))
 
         for ax in ("x", "y"):
@@ -459,15 +506,20 @@ def discover_periodic_axes_patch_welch(
             f_high = 1.0 / period_min_bins
             if length < 48 or f_low >= f_high:
                 continue
-            profs, centers_orth = _strip_profiles_along_axis(log_img, fg, ax, n_strips=8)
+            profs, masks, centers_orth = _strip_profiles_along_axis(log_img, clean, ax, n_strips=8)
             if len(profs) < 2:
                 continue
-            strips_cache[(row, ax)] = (profs, centers_orth)
+            strips_cache[(row, ax)] = (profs, masks, centers_orth)
 
             nfft = max(1024, 1 << int(math.ceil(math.log2(4 * length))))
             win = np.hanning(length)
             freqs = np.fft.rfftfreq(nfft, d=1.0)
-            specs = np.array([np.abs(np.fft.rfft(p * win, n=nfft)) ** 2 for p in profs])
+            specs = np.array(
+                [
+                    np.abs(np.fft.rfft(np.where(m, _winsorize_1d(p, m, k_mad=4.0), 0.0) * win, n=nfft)) ** 2
+                    for p, m in zip(profs, masks)
+                ]
+            )
             med_spec = np.median(specs, axis=0)
             welch_cache[(row, ax)] = (freqs, med_spec)
 
@@ -481,6 +533,256 @@ def discover_periodic_axes_patch_welch(
                     if f_low < cand_f < f_high:
                         proposals_by_ax[ax].append(round(cand_f, 10))
 
+    def _batch_strip_r2(
+        p_sub: np.ndarray,
+        c_sub: np.ndarray,
+        bv_sub: np.ndarray,
+        f_try: float,
+        h_list: list[int],
+    ) -> np.ndarray:
+        checkpoint()
+        u_s = (c_sub - c_sub.mean()) / max(float(np.ptp(c_sub)), 1.0)
+        cols = [np.ones(len(c_sub)), u_s]
+        for kh in h_list:
+            ang = 2.0 * np.pi * float(kh) * f_try * c_sub
+            cols.append(np.cos(ang))
+            cols.append(np.sin(ang))
+        d_mat = np.column_stack(cols)
+        gram = d_mat.T @ d_mat + 1e-9 * np.eye(d_mat.shape[1])
+        beta_b = np.linalg.solve(gram, d_mat.T @ p_sub.T)
+        res_b = p_sub.T - d_mat @ beta_b
+        return np.clip(1.0 - np.mean(res_b * res_b, axis=0) / bv_sub, 0.0, 1.0)
+
+    def _evaluate_candidate(
+        row: int,
+        ax: str,
+        seed: float,
+        *,
+        cross_channel_verified: bool = False,
+    ) -> dict[str, Any] | None:
+        profs, masks, centers_orth = strips_cache[(row, ax)]
+        freqs_w, med_spec = welch_cache[(row, ax)]
+        coords = coords_by_ax[ax]
+        length = len(coords)
+        f_low = max(1.0 / period_max_bins, min_repeats / float(length))
+        f_high = 1.0 / period_min_bins
+        band_search = (freqs_w >= f_low) & (freqs_w <= min(3.0 * f_high, 0.30))
+        df_w = float(freqs_w[1] - freqs_w[0])
+
+        def _welch_snrs(f_c: float) -> tuple[list[int], list[float]]:
+            h_c = [k for k in (1, 2, 3) if k * f_c <= 0.32]
+            if not h_c:
+                return [], []
+            nm = band_search.copy()
+            for k in range(1, 6):
+                nm &= np.abs(freqs_w - k * f_c) > max(2.5 * df_w, 0.03 * f_c)
+            if int(nm.sum()) < 8:
+                return [], []
+            fl = max(float(np.median(med_spec[nm])), 1e-24)
+            snrs = []
+            for k in h_c:
+                lobe = np.abs(freqs_w - k * f_c) <= max(1.8 * df_w, 0.015 * f_c)
+                snrs.append((float(np.max(med_spec[lobe])) / fl) if lobe.any() else 0.0)
+            return h_c, snrs
+
+        p_mat = np.asarray([np.where(m, _winsorize_1d(p, m, k_mad=3.5), 0.0) for p, m in zip(profs, masks)], dtype=np.float64)
+        u_coord = (coords - coords.mean()) / max(float(np.ptp(coords)), 1.0)
+        nuis_d = np.column_stack([np.ones(length), u_coord])
+        p_base = p_mat - (nuis_d @ np.linalg.lstsq(nuis_d, p_mat.T, rcond=None)[0]).T
+        base_vars = np.maximum(np.mean(p_base * p_base, axis=1), 1e-20)
+
+        h_seed, snrs_seed = _welch_snrs(seed)
+        if not h_seed:
+            return None
+        # Always include k=1 and k=2 (when below Nyquist); include k=3 only when Welch-supported
+        harms_opt = [k for k, snr in zip(h_seed, snrs_seed) if k <= 2 or snr >= 5.0]
+        if not harms_opt:
+            return None
+
+        bracket = (0.35 / length) if cross_channel_verified else (0.70 / length)
+        lo_b = max(f_low, seed - bracket)
+        hi_b = min(f_high, seed + bracket)
+        if lo_b >= hi_b:
+            return None
+
+        opt_res = minimize_scalar(
+            lambda f_t: -float(np.median(_batch_strip_r2(p_mat, coords, base_vars, f_t, harms_opt))),
+            bounds=(lo_b, hi_b),
+            method="bounded",
+            options={"xatol": 1e-7, "maxiter": 25},
+        )
+        f_ref = float(opt_res.x) if opt_res.success else seed
+        if f_ref <= f_low * 1.001 or f_ref >= f_high * 0.999:
+            return None
+
+        harms_all, snr_harms = _welch_snrs(f_ref)
+        if not harms_all:
+            return None
+        max_welch_snr = max(snr_harms)
+        min_h1_snr = 15.0 if cross_channel_verified else 4.5
+        if max_welch_snr < 8.0 or snr_harms[0] < min_h1_snr:
+            return None
+
+        # Anti-subharmonic guard: reject f_ref if 2*f_ref or 3*f_ref lies in band and vastly dominates h1
+        if any(k >= 2 and k * f_ref < f_high and snr > 3.5 * snr_harms[0] for k, snr in zip(harms_all, snr_harms)):
+            return None
+
+        harms_lr = [k for k, snr in zip(harms_all, snr_harms) if k <= 2 or snr >= 5.0]
+        k_lr_arr = np.asarray(harms_lr, dtype=np.float64)
+
+        strip_phasors: list[np.ndarray] = []
+        kept_y_orth: list[float] = []
+        kept_profs: list[tuple[np.ndarray, np.ndarray]] = []
+        strip_amps: list[float] = []
+        strip_r2s: list[float] = []
+        lr_corrs: list[float] = []
+        active_halves: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = []
+
+        amp_floor_strip = 0.0020 if (snr_harms[0] >= 25.0 or cross_channel_verified) else 0.0045
+        r2_floor_global = 0.040 if cross_channel_verified else 0.055
+        r2_floor_strip = 0.040 if cross_channel_verified else (0.045 if snr_harms[0] >= 60.0 else 0.055)
+        lr_floor_strip = 0.55 if (cross_channel_verified or snr_harms[0] >= 60.0) else 0.65
+
+        for s_idx, (p, m) in enumerate(zip(profs, masks)):
+            nz = np.flatnonzero(m)
+            if len(nz) < 20:
+                continue
+            p_sup = p[nz]
+            c_sup = coords[nz]
+            ph_full, w_full, r2_full = _fit_harmonic_1d_huber(p_sup, c_sup, f_ref, harms_lr, n_iter=2)
+            amp_rms = float(np.std(w_full))
+            strip_phasors.append(ph_full)
+            kept_y_orth.append(float(centers_orth[s_idx]))
+            kept_profs.append((p, m))
+            strip_amps.append(amp_rms)
+            strip_r2s.append(r2_full)
+
+            mid_s = len(nz) // 2
+            ph_l, _, _ = _fit_harmonic_1d_huber(p_sup[:mid_s], c_sup[:mid_s], f_ref, harms_lr, n_iter=1)
+            ph_r, _, _ = _fit_harmonic_1d_huber(p_sup[mid_s:], c_sup[mid_s:], f_ref, harms_lr, n_iter=1)
+            dphi_1 = float(np.angle(ph_r[0] * np.conj(ph_l[0])) / (2.0 * np.pi))
+            shift = float(np.clip(dphi_1, -0.16, 0.16))
+            ph_r_al = ph_r * np.exp(-1j * 2.0 * np.pi * k_lr_arr * shift)
+            v_l = np.concatenate([ph_l.real, ph_l.imag])
+            v_r = np.concatenate([ph_r_al.real, ph_r_al.imag])
+            denom_lr = float(np.linalg.norm(v_l) * np.linalg.norm(v_r))
+            lr_agree = float(np.dot(v_l, v_r) / denom_lr) if denom_lr > 1e-18 else 0.0
+            lr_corrs.append(lr_agree)
+            if amp_rms >= amp_floor_strip and r2_full >= r2_floor_strip and lr_agree >= lr_floor_strip:
+                pw_sup = _winsorize_1d(p_sup, k_mad=3.5)
+                active_halves.append((pw_sup[:mid_s], c_sup[:mid_s], pw_sup[mid_s:], c_sup[mid_s:]))
+
+        min_frac = 0.25 if cross_channel_verified else 0.50
+        min_needed_strips = max(2, int(math.ceil(min_frac * len(profs))))
+        if len(active_halves) < min_needed_strips or not strip_phasors:
+            return None
+
+        f_grid_lr = np.linspace(max(f_low, 0.94 * f_ref), min(f_high, 1.06 * f_ref), 25)
+        harms_drift = [k for k in harms_lr if k <= 2]
+        drifts_lr: list[float] = []
+        half_cycles_list: list[float] = []
+        for pl_s, cl_s, pr_s, cr_s in active_halves:
+            bvl = np.array([max(float(np.var(pl_s)), 1e-20)])
+            bvr = np.array([max(float(np.var(pr_s)), 1e-20)])
+            r2l = [float(_batch_strip_r2(pl_s[None, :], cl_s, bvl, fg_t, harms_drift)[0]) for fg_t in f_grid_lr]
+            r2r = [float(_batch_strip_r2(pr_s[None, :], cr_s, bvr, fg_t, harms_drift)[0]) for fg_t in f_grid_lr]
+            drifts_lr.append(abs(float(f_grid_lr[int(np.argmax(r2l))] - f_grid_lr[int(np.argmax(r2r))])) / f_ref)
+            half_span = 0.5 * (float(np.ptp(cl_s)) + float(np.ptp(cr_s)))
+            half_cycles_list.append(max(0.5, half_span * f_ref))
+        med_lr_drift = float(np.median(drifts_lr))
+        med_half_cycles = float(np.median(half_cycles_list)) if half_cycles_list else 4.0
+        base_drift_limit = max(0.055, min(0.14, 0.30 / max(med_half_cycles, 1.0)))
+
+        med_amp = float(np.median(strip_amps))
+        med_r2 = float(np.median(strip_r2s))
+        med_lr_corr = float(np.median(lr_corrs))
+
+        z1 = np.array([ph[0] for ph in strip_phasors], dtype=np.complex128)
+        y_orth = np.asarray(kept_y_orth, dtype=np.float64)
+        if len(z1) >= 3:
+            dtheta = np.angle(z1[1:] * np.conj(z1[:-1])) / (2.0 * np.pi)
+            dy = np.maximum(np.diff(y_orth), 1.0)
+            tilt_cyc_per_bin = float(np.median(dtheta / dy))
+            tilt_cyc_per_bin = float(
+                np.clip(tilt_cyc_per_bin, -0.65 / max(fit_h, fit_w), 0.65 / max(fit_h, fit_w))
+            )
+            z1_detilt = z1 * np.exp(-1j * 2.0 * np.pi * tilt_cyc_per_bin * (y_orth - y_orth.mean()))
+            coherence = float(np.abs(np.sum(z1_detilt)) / max(float(np.sum(np.abs(z1_detilt))), 1e-18))
+        else:
+            tilt_cyc_per_bin = 0.0
+            coherence = 1.0
+
+        if cross_channel_verified:
+            max_allowed_drift = max(base_drift_limit, 0.085)
+        elif snr_harms[0] >= 80.0 and coherence >= 0.85 and med_lr_corr >= 0.72:
+            max_allowed_drift = max(base_drift_limit, 0.075)
+        else:
+            max_allowed_drift = base_drift_limit
+
+        min_coh = 0.70 if cross_channel_verified else (0.80 if med_lr_corr < 0.65 else 0.62)
+        med_lr_floor = (
+            0.52
+            if (not cross_channel_verified and snr_harms[0] >= 75.0 and coherence >= 0.82)
+            else lr_floor_strip
+        )
+        if cross_channel_verified:
+            amp_ok = med_amp >= 0.0025
+        else:
+            amp_ok = (med_amp >= 0.0045) or (
+                med_amp >= 0.0020 and snr_harms[0] >= 25.0 and coherence >= 0.80
+            )
+        if (
+            not amp_ok
+            or med_r2 < r2_floor_global
+            or med_lr_corr < med_lr_floor
+            or med_lr_drift > max_allowed_drift
+            or coherence < min_coh
+        ):
+            return None
+
+        k_max = min(8, int(math.floor(1.0 / (3.3 * f_ref))))
+        k_all = list(range(1, max(1, k_max) + 1))
+        aligned_phasors = []
+        for (p, m), yc in zip(kept_profs, y_orth):
+            nz = np.flatnonzero(m)
+            ph_k, _, _ = _fit_harmonic_1d_huber(p[nz], coords[nz], f_ref, k_all, n_iter=2)
+            rot = np.exp(-1j * 2.0 * np.pi * np.asarray(k_all) * tilt_cyc_per_bin * (yc - y_orth.mean()))
+            aligned_phasors.append(ph_k * rot)
+        ph_mat = np.asarray(aligned_phasors)
+        mean_ph = np.mean(ph_mat, axis=0)
+        amps_k = np.abs(mean_ph)
+        coh_k = np.abs(np.sum(ph_mat, axis=0)) / np.maximum(np.sum(np.abs(ph_mat), axis=0), 1e-18)
+
+        # Second anti-subharmonic guard on coherent harmonic amplitudes
+        if len(amps_k) >= 2 and 2.0 * f_ref < f_high and amps_k[1] > 1.75 * amps_k[0]:
+            return None
+        if len(amps_k) >= 3 and 3.0 * f_ref < f_high and amps_k[2] > 1.75 * amps_k[0]:
+            return None
+
+        supported_k = []
+        amp_cut = max(0.0015, 0.045 * float(np.max(amps_k)))
+        for idx_k, k in enumerate(k_all):
+            if k == 1 or (amps_k[idx_k] >= amp_cut and coh_k[idx_k] >= 0.55):
+                supported_k.append(int(k))
+
+        score = float((med_amp**2) * med_r2 * coherence * math.log1p(snr_harms[0]))
+        return {
+            "axis": ax,
+            "freq_bin": f_ref,
+            "freq_native": f_ref / float(DOWNSAMPLE),
+            "period_bins": 1.0 / f_ref,
+            "period_native_px": float(DOWNSAMPLE) / f_ref,
+            "tilt_cyc_per_native_orth_px": tilt_cyc_per_bin / float(DOWNSAMPLE),
+            "supported_harmonics": supported_k,
+            "template_phasors": {int(k): complex(mean_ph[k - 1]) for k in supported_k},
+            "welch_snr": float(max_welch_snr),
+            "h1_snr": float(snr_harms[0]),
+            "med_amp_log": med_amp,
+            "med_r2": med_r2,
+            "strip_coherence": coherence,
+            "score": score,
+        }
+
     accepted_by_row: dict[int, dict[str, dict[str, Any]]] = {r: {} for r in range(len(ordered_names))}
     for row, name in enumerate(ordered_names):
         checkpoint()
@@ -489,10 +791,8 @@ def discover_periodic_axes_patch_welch(
         for ax in ("x", "y"):
             if (row, ax) not in strips_cache:
                 continue
-            profs, centers_orth = strips_cache[(row, ax)]
             freqs_w, med_spec = welch_cache[(row, ax)]
-            coords = coords_by_ax[ax]
-            length = len(coords)
+            length = len(coords_by_ax[ax])
             f_low = max(1.0 / period_max_bins, min_repeats / float(length))
             f_high = 1.0 / period_min_bins
             seeds = sorted(set(proposals_by_ax[ax]))
@@ -511,6 +811,8 @@ def discover_periodic_axes_patch_welch(
                 if int(noise_m.sum()) < 8:
                     continue
                 fl_s = max(float(np.median(med_spec[noise_m])), 1e-24)
+                lobe1 = np.abs(freqs_w - s) <= max(2.0 * df_w, 0.018 * s)
+                snr1_s = float(np.max(med_spec[lobe1])) / fl_s if lobe1.any() else 0.0
                 pk_s = max(
                     float(np.max(med_spec[np.abs(freqs_w - k * s) <= max(2.0 * df_w, 0.018 * s)]))
                     if np.any(np.abs(freqs_w - k * s) <= max(2.0 * df_w, 0.018 * s))
@@ -518,186 +820,63 @@ def discover_periodic_axes_patch_welch(
                     for k in (1, 2, 3)
                     if k * s <= 0.32
                 )
-                if pk_s / fl_s >= 6.5:
-                    dedup_seeds.append((s, pk_s / fl_s))
+                if pk_s / fl_s >= 6.5 and snr1_s >= 3.5:
+                    dedup_seeds.append((s, snr1_s))
             dedup_seeds.sort(key=lambda item: item[1], reverse=True)
 
-            p_mat = np.asarray(profs, dtype=np.float64)
-            u_coord = (coords - coords.mean()) / max(float(np.ptp(coords)), 1.0)
-            nuis_d = np.column_stack([np.ones(length), u_coord])
-            p_base = p_mat - (nuis_d @ np.linalg.lstsq(nuis_d, p_mat.T, rcond=None)[0]).T
-            base_vars = np.maximum(np.mean(p_base * p_base, axis=1), 1e-20)
-
-            def _batch_strip_r2(
-                p_sub: np.ndarray,
-                c_sub: np.ndarray,
-                bv_sub: np.ndarray,
-                f_try: float,
-                h_list: list[int],
-            ) -> np.ndarray:
-                checkpoint()
-                u_s = (c_sub - c_sub.mean()) / max(float(np.ptp(c_sub)), 1.0)
-                cols = [np.ones(len(c_sub)), u_s]
-                for kh in h_list:
-                    ang = 2.0 * np.pi * float(kh) * f_try * c_sub
-                    cols.append(np.cos(ang))
-                    cols.append(np.sin(ang))
-                d_mat = np.column_stack(cols)
-                gram = d_mat.T @ d_mat + 1e-9 * np.eye(d_mat.shape[1])
-                beta_b = np.linalg.solve(gram, d_mat.T @ p_sub.T)
-                res_b = p_sub.T - d_mat @ beta_b
-                return np.clip(1.0 - np.mean(res_b * res_b, axis=0) / bv_sub, 0.0, 1.0)
-
             best_rec: dict[str, Any] | None = None
-            for seed, _seed_snr in dedup_seeds[:5]:
+            for seed, _seed_snr in dedup_seeds[:6]:
                 checkpoint()
-                lo_b = max(f_low, seed - 1.2 / length)
-                hi_b = min(f_high, seed + 1.2 / length)
-                if lo_b >= hi_b:
-                    continue
-
-                opt_res = minimize_scalar(
-                    lambda f_t: -float(np.median(_batch_strip_r2(p_mat, coords, base_vars, f_t, [1, 2, 3]))),
-                    bounds=(lo_b, hi_b),
-                    method="bounded",
-                    options={"xatol": 1e-7, "maxiter": 25},
-                )
-                f_ref = float(opt_res.x) if opt_res.success else seed
-                if f_ref <= f_low * 1.001 or f_ref >= f_high * 0.999:
-                    continue
-
-                noise_mask = band_search.copy()
-                harms_check = [k for k in (1, 2, 3) if k * f_ref <= 0.32]
-                if not harms_check:
-                    continue
-                for k in range(1, 6):
-                    noise_mask &= np.abs(freqs_w - k * f_ref) > max(2.5 * df_w, 0.03 * f_ref)
-                if int(noise_mask.sum()) < 8:
-                    continue
-                floor_w = max(float(np.median(med_spec[noise_mask])), 1e-24)
-                snr_harms = []
-                for k in harms_check:
-                    lobe = np.abs(freqs_w - k * f_ref) <= max(1.8 * df_w, 0.015 * f_ref)
-                    pk_pow = float(np.max(med_spec[lobe])) if lobe.any() else 0.0
-                    snr_harms.append(pk_pow / floor_w)
-                max_welch_snr = max(snr_harms)
-                if max_welch_snr < 8.0 or snr_harms[0] < 4.5:
-                    continue
-
-                strip_phasors: list[np.ndarray] = []
-                kept_y_orth: list[float] = []
-                kept_profs: list[np.ndarray] = []
-                strip_amps: list[float] = []
-                strip_r2s: list[float] = []
-                lr_corrs: list[float] = []
-                active_halves: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = []
-
-                for s_idx, p in enumerate(profs):
-                    nz = np.flatnonzero(np.abs(p) > 1e-12)
-                    if len(nz) < 20:
-                        continue
-                    p_sup = p[nz]
-                    c_sup = coords[nz]
-                    ph_full, w_full, r2_full = _fit_harmonic_1d_huber(p_sup, c_sup, f_ref, harms_check, n_iter=2)
-                    amp_rms = float(np.std(w_full))
-                    strip_phasors.append(ph_full)
-                    kept_y_orth.append(float(centers_orth[s_idx]))
-                    kept_profs.append(p)
-                    strip_amps.append(amp_rms)
-                    strip_r2s.append(r2_full)
-
-                    mid_s = len(nz) // 2
-                    ph_l, _, _ = _fit_harmonic_1d_huber(p_sup[:mid_s], c_sup[:mid_s], f_ref, harms_check, n_iter=1)
-                    ph_r, _, _ = _fit_harmonic_1d_huber(p_sup[mid_s:], c_sup[mid_s:], f_ref, harms_check, n_iter=1)
-                    v_l = np.concatenate([ph_l.real, ph_l.imag])
-                    v_r = np.concatenate([ph_r.real, ph_r.imag])
-                    denom_lr = float(np.linalg.norm(v_l) * np.linalg.norm(v_r))
-                    lr_agree = float(np.dot(v_l, v_r) / denom_lr) if denom_lr > 1e-18 else 0.0
-                    lr_corrs.append(lr_agree)
-                    if amp_rms >= 0.0045 and r2_full >= 0.06 and lr_agree >= 0.65:
-                        active_halves.append((p_sup[:mid_s], c_sup[:mid_s], p_sup[mid_s:], c_sup[mid_s:]))
-
-                min_needed_strips = max(2, int(math.ceil(0.50 * len(profs))))
-                if len(active_halves) < min_needed_strips or not strip_phasors:
-                    continue
-
-                f_grid_lr = np.linspace(max(f_low, 0.94 * f_ref), min(f_high, 1.06 * f_ref), 25)
-                drifts_lr: list[float] = []
-                half_cycles_list: list[float] = []
-                for pl_s, cl_s, pr_s, cr_s in active_halves:
-                    bvl = np.array([max(float(np.var(pl_s)), 1e-20)])
-                    bvr = np.array([max(float(np.var(pr_s)), 1e-20)])
-                    r2l = [float(_batch_strip_r2(pl_s[None, :], cl_s, bvl, fg_t, [1, 2])[0]) for fg_t in f_grid_lr]
-                    r2r = [float(_batch_strip_r2(pr_s[None, :], cr_s, bvr, fg_t, [1, 2])[0]) for fg_t in f_grid_lr]
-                    drifts_lr.append(abs(float(f_grid_lr[int(np.argmax(r2l))] - f_grid_lr[int(np.argmax(r2r))])) / f_ref)
-                    half_span = 0.5 * (float(np.ptp(cl_s)) + float(np.ptp(cr_s)))
-                    half_cycles_list.append(max(0.5, half_span * f_ref))
-                med_lr_drift = float(np.median(drifts_lr))
-                med_half_cycles = float(np.median(half_cycles_list)) if half_cycles_list else 4.0
-                max_allowed_drift = max(0.045, min(0.14, 0.28 / max(med_half_cycles, 1.0)))
-
-                med_amp = float(np.median(strip_amps))
-                med_r2 = float(np.median(strip_r2s))
-                med_lr_corr = float(np.median(lr_corrs))
-                if med_amp < 0.0045 or med_r2 < 0.055 or med_lr_corr < 0.65 or med_lr_drift > max_allowed_drift:
-                    continue
-
-                z1 = np.array([ph[0] for ph in strip_phasors], dtype=np.complex128)
-                y_orth = np.asarray(kept_y_orth, dtype=np.float64)
-                if len(z1) >= 3:
-                    dtheta = np.angle(z1[1:] * np.conj(z1[:-1])) / (2.0 * np.pi)
-                    dy = np.maximum(np.diff(y_orth), 1.0)
-                    tilt_cyc_per_bin = float(np.median(dtheta / dy))
-                    tilt_cyc_per_bin = float(
-                        np.clip(tilt_cyc_per_bin, -0.65 / max(fit_h, fit_w), 0.65 / max(fit_h, fit_w))
-                    )
-                    z1_detilt = z1 * np.exp(-1j * 2.0 * np.pi * tilt_cyc_per_bin * (y_orth - y_orth.mean()))
-                    coherence = float(np.abs(np.sum(z1_detilt)) / max(float(np.sum(np.abs(z1_detilt))), 1e-18))
-                else:
-                    tilt_cyc_per_bin = 0.0
-                    coherence = 1.0
-                if coherence < 0.62:
-                    continue
-
-                k_max = min(8, int(math.floor(1.0 / (3.3 * f_ref))))
-                k_all = list(range(1, max(1, k_max) + 1))
-                aligned_phasors = []
-                for p, yc in zip(kept_profs, y_orth):
-                    nz = np.flatnonzero(np.abs(p) > 1e-12)
-                    ph_k, _, _ = _fit_harmonic_1d_huber(p[nz], coords[nz], f_ref, k_all, n_iter=2)
-                    rot = np.exp(-1j * 2.0 * np.pi * np.asarray(k_all) * tilt_cyc_per_bin * (yc - y_orth.mean()))
-                    aligned_phasors.append(ph_k * rot)
-                ph_mat = np.asarray(aligned_phasors)
-                mean_ph = np.mean(ph_mat, axis=0)
-                amps_k = np.abs(mean_ph)
-                coh_k = np.abs(np.sum(ph_mat, axis=0)) / np.maximum(np.sum(np.abs(ph_mat), axis=0), 1e-18)
-
-                supported_k = []
-                amp_cut = max(0.0025, 0.045 * float(np.max(amps_k)))
-                for idx_k, k in enumerate(k_all):
-                    if k == 1 or (amps_k[idx_k] >= amp_cut and coh_k[idx_k] >= 0.55):
-                        supported_k.append(int(k))
-
-                score = float((med_amp**2) * med_r2 * coherence)
-                cand_info = {
-                    "axis": ax,
-                    "freq_bin": f_ref,
-                    "freq_native": f_ref / float(DOWNSAMPLE),
-                    "period_bins": 1.0 / f_ref,
-                    "period_native_px": float(DOWNSAMPLE) / f_ref,
-                    "tilt_cyc_per_native_orth_px": tilt_cyc_per_bin / float(DOWNSAMPLE),
-                    "supported_harmonics": supported_k,
-                    "template_phasors": {int(k): complex(mean_ph[k - 1]) for k in supported_k},
-                    "welch_snr": float(max_welch_snr),
-                    "med_amp_log": med_amp,
-                    "med_r2": med_r2,
-                    "strip_coherence": coherence,
-                    "score": score,
-                }
-                if best_rec is None or score > best_rec["score"]:
+                cand_info = _evaluate_candidate(row, ax, seed, cross_channel_verified=False)
+                if cand_info is not None and (best_rec is None or cand_info["score"] > best_rec["score"]):
                     best_rec = cand_info
-
             if best_rec is not None:
+                accepted_by_row[row][ax] = best_rec
+
+    # Pass 2: cross-channel verified optical tile geometry check & scan-grid consensus
+    verified_freq_by_ax: dict[str, list[tuple[float, float, float]]] = {"x": [], "y": []}
+    for row, ax_map in accepted_by_row.items():
+        for ax, info in ax_map.items():
+            if info.get("h1_snr", 0.0) >= 25.0 and info.get("strip_coherence", 0.0) >= 0.80:
+                verified_freq_by_ax[ax].append(
+                    (float(info["freq_bin"]), float(info["h1_snr"]), float(info["strip_coherence"]))
+                )
+
+    for row, name in enumerate(ordered_names):
+        checkpoint()
+        if name == "DAPI":
+            continue
+        for ax in ("x", "y"):
+            if (row, ax) not in strips_cache or not verified_freq_by_ax[ax]:
+                continue
+            cur = accepted_by_row[row].get(ax)
+            if cur is None:
+                best_rec = None
+                for f_ver, _p_snr, _p_coh in verified_freq_by_ax[ax]:
+                    cand_info = _evaluate_candidate(row, ax, f_ver, cross_channel_verified=True)
+                    if cand_info is not None and (best_rec is None or cand_info["score"] > best_rec["score"]):
+                        best_rec = cand_info
+                if best_rec is not None:
+                    accepted_by_row[row][ax] = best_rec
+            else:
+                # If a cell-occluded channel's noisy pitch drifted within +/-6% of a much stronger
+                # peer channel's verified stage pitch on the same scan, re-check at the peer pitch.
+                best_rec = cur
+                for f_ver, p_snr, p_coh in verified_freq_by_ax[ax]:
+                    rel_diff = abs(float(cur["freq_bin"]) - f_ver) / max(f_ver, 1e-12)
+                    if (
+                        0.004 < rel_diff <= 0.06
+                        and p_snr >= max(100.0, 4.0 * float(cur["h1_snr"]))
+                        and p_coh >= 0.85
+                    ):
+                        cand_info = _evaluate_candidate(row, ax, f_ver, cross_channel_verified=True)
+                        if cand_info is not None and cand_info["med_r2"] >= 0.70 * float(cur["med_r2"]):
+                            if (
+                                cand_info["score"] > best_rec["score"]
+                                or cand_info["strip_coherence"] >= float(best_rec["strip_coherence"]) + 0.05
+                                or abs(float(cand_info["freq_bin"]) - f_ver) / f_ver < 0.015
+                            ):
+                                best_rec = cand_info
                 accepted_by_row[row][ax] = best_rec
 
     return accepted_by_row
@@ -913,16 +1092,33 @@ def _period_exact_highpass_2d(
     axis: str,
     period_bins: float,
 ) -> np.ndarray:
+    """Complete-period box high-pass clamped at boundaries to avoid edge-half-period attenuation."""
+    checkpoint()
     win = max(5, int(round(period_bins)))
     ax_idx = 1 if axis == "x" else 0
-    orth_ax = 0 if axis == "x" else 1
-    w = np.maximum(weights, 0.0)
-    num = uniform_filter1d(log_img * w, size=win, axis=ax_idx, mode="nearest")
-    den = uniform_filter1d(w, size=win, axis=ax_idx, mode="nearest")
-    num = gaussian_filter1d(num, sigma=1.5, axis=orth_ax, mode="nearest")
-    den = gaussian_filter1d(den, sigma=1.5, axis=orth_ax, mode="nearest")
-    base = np.where(den > 1e-5, num / np.maximum(den, 1e-12), log_img)
-    return log_img - base
+    a = np.asarray(log_img, dtype=np.float64)
+    w = np.maximum(np.asarray(weights, dtype=np.float64), 0.0)
+    if ax_idx == 0:
+        a = a.T
+        w = w.T
+    h, n = a.shape
+    if n <= win:
+        num = np.sum(a * w, axis=1, keepdims=True)
+        den = np.sum(w, axis=1, keepdims=True)
+        base = np.broadcast_to(np.where(den > 1e-5, num / np.maximum(den, 1e-12), 0.0), (h, n))
+        out = a - base
+        return out.T if ax_idx == 0 else out
+    cs_num = np.concatenate([np.zeros((h, 1), dtype=np.float64), np.cumsum(a * w, axis=1)], axis=1)
+    cs_den = np.concatenate([np.zeros((h, 1), dtype=np.float64), np.cumsum(w, axis=1)], axis=1)
+    win_num = gaussian_filter1d(cs_num[:, win:] - cs_num[:, :-win], sigma=1.5, axis=0, mode="nearest")
+    win_den = gaussian_filter1d(cs_den[:, win:] - cs_den[:, :-win], sigma=1.5, axis=0, mode="nearest")
+    half = (win - 1) // 2
+    idx = np.clip(np.arange(n) - half, 0, win_num.shape[1] - 1)
+    num_f = win_num[:, idx]
+    den_f = win_den[:, idx]
+    base = np.where(den_f > 1e-5, num_f / np.maximum(den_f, 1e-12), a)
+    out = a - base
+    return out.T if ax_idx == 0 else out
 
 
 def _compute_fg_and_edge_weights(
@@ -963,10 +1159,36 @@ def _compute_fg_and_edge_weights(
     return w_fg * w_edge
 
 
-def _unwrap_2d_phase_cycles(phase_cyc: np.ndarray) -> np.ndarray:
-    rad = phase_cyc * (2.0 * np.pi)
-    u = np.unwrap(np.unwrap(rad, axis=0), axis=1) / (2.0 * np.pi)
-    return u - float(np.median(u))
+def _unwrap_2d_phase_cycles(phase_cyc: np.ndarray, weights: np.ndarray | None = None) -> np.ndarray:
+    """Unwrap 2D phase outward from the highest-confidence knot so noisy corner fiducials cannot seed branch cuts."""
+    rad = np.asarray(phase_cyc, dtype=np.float64) * (2.0 * np.pi)
+    if weights is None:
+        u = np.unwrap(np.unwrap(rad, axis=0), axis=1) / (2.0 * np.pi)
+        return u - float(np.median(u))
+    w = np.asarray(weights, dtype=np.float64)
+    ny, nx = rad.shape
+    r0, c0 = np.unravel_index(int(np.argmax(w)), (ny, nx))
+
+    out = np.empty_like(rad)
+    col = rad[:, c0].copy()
+    if r0 > 0:
+        col[: r0 + 1] = np.unwrap(col[r0::-1])[::-1]
+    if r0 + 1 < ny:
+        col[r0:] = np.unwrap(col[r0:])
+    out[:, c0] = col
+
+    for r in range(ny):
+        row = rad[r, :].copy()
+        row[c0] = out[r, c0]
+        if c0 > 0:
+            row[: c0 + 1] = np.unwrap(row[c0::-1])[::-1]
+        if c0 + 1 < nx:
+            row[c0:] = np.unwrap(row[c0:])
+        out[r, :] = row
+
+    u = out / (2.0 * np.pi)
+    ref = float(np.sum(u * w) / max(float(np.sum(w)), 1e-12)) if np.any(w > 0) else float(np.median(u))
+    return u - ref
 
 
 def _fit_log_inv_mean_coeffs(lut_unit_rms: np.ndarray) -> tuple[float, float]:
@@ -1087,6 +1309,45 @@ def _compile_channel_record(model_dict: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _axis_harmonic_suppression_db(
+    log_before: np.ndarray,
+    log_after: np.ndarray,
+    clean_mask: np.ndarray,
+    axis: str,
+    period_bins: float,
+) -> float:
+    """Measure median-strip periodic harmonic power reduction (dB) along an axis."""
+    profs_b, masks_b, _ = _strip_profiles_along_axis(log_before, clean_mask, axis, n_strips=8)
+    profs_a, masks_a, _ = _strip_profiles_along_axis(log_after, clean_mask, axis, n_strips=8)
+    if not profs_b or len(profs_b) != len(profs_a):
+        return 0.0
+    length = len(profs_b[0])
+    f0 = 1.0 / max(float(period_bins), 1.0)
+    nfft = max(1024, 1 << int(math.ceil(math.log2(4 * length))))
+    freqs = np.fft.rfftfreq(nfft, d=1.0)
+    df = float(freqs[1] - freqs[0])
+    win = np.hanning(length)
+    harm_mask = np.zeros(len(freqs), dtype=bool)
+    for k in range(1, 5):
+        if k * f0 <= 0.30:
+            harm_mask |= np.abs(freqs - k * f0) <= max(2.0 * df, 0.02 * f0)
+    if not harm_mask.any():
+        return 0.0
+    spec_b = np.median(
+        [np.abs(np.fft.rfft(np.where(m, _winsorize_1d(p, m, 4.0), 0.0) * win, n=nfft)) ** 2 for p, m in zip(profs_b, masks_b)],
+        axis=0,
+    )
+    spec_a = np.median(
+        [np.abs(np.fft.rfft(np.where(m, _winsorize_1d(p, m, 4.0), 0.0) * win, n=nfft)) ** 2 for p, m in zip(profs_a, masks_a)],
+        axis=0,
+    )
+    pow_b = float(np.sum(spec_b[harm_mask]))
+    pow_a = float(np.sum(spec_a[harm_mask]))
+    if pow_b <= 1e-24:
+        return 0.0
+    return float(10.0 * math.log10(pow_b / max(pow_a, 1e-24)))
+
+
 def _fit_qhd_channel(
     img: np.ndarray,
     d_c: float,
@@ -1095,11 +1356,12 @@ def _fit_qhd_channel(
     ys32: np.ndarray,
     xs32: np.ndarray,
     native_shape_yx: tuple[int, int],
-) -> tuple[dict[str, Any], list[dict[str, Any]], tuple[float, float]]:
+) -> tuple[dict[str, Any] | None, list[dict[str, Any]], tuple[float, float]]:
     h, w = native_shape_yx
-    med_fg = float(np.median(np.maximum(img[fg] - d_c, 1e-3))) if fg.any() else 100.0
+    clean = _clean_inlier_mask(img, d_c, fg)
+    med_fg = float(np.median(np.maximum(img[clean] - d_c, 1e-3))) if clean.any() else 100.0
     log_img = np.log(np.maximum(img - d_c, max(1e-3, 0.01 * med_fg)))
-    w_obs = _compute_fg_and_edge_weights(img, log_img, d_c, fg, axes_info, ys32, xs32)
+    w_obs = _compute_fg_and_edge_weights(img, log_img, d_c, clean, axes_info, ys32, xs32)
 
     p_bins_min = min(float(v["period_bins"]) for v in axes_info.values())
     taper32 = compute_support_taper_2d(fg, period_bins=p_bins_min)
@@ -1110,163 +1372,264 @@ def _fit_qhd_channel(
     n_passes = 2 if len(active_axes) > 1 else 1
     axis_models_by_ax: dict[str, dict[str, Any]] = {}
     pred_by_axis: dict[str, np.ndarray] = {ax: np.zeros_like(log_img) for ax in active_axes}
+    phi_warped_by_axis: dict[str, np.ndarray] = {}
 
-    for _ in range(n_passes):
-        for ax in active_axes:
-            checkpoint()
-            other_pred = sum((pred_by_axis[o] for o in active_axes if o != ax), np.zeros_like(log_img))
-            info = axes_info[ax]
-            p_nat = float(info["period_native_px"])
-            p_bins = float(info["period_bins"])
-            fn = float(info["freq_native"])
-            tilt = float(info["tilt_cyc_per_native_orth_px"])
-            fy = tilt if ax == "x" else fn
-            fx = fn if ax == "x" else tilt
+    def _fit_axes(ax_order: list[str], passes: int) -> None:
+        for _ in range(passes):
+            for ax in ax_order:
+                checkpoint()
+                other_pred = sum((pred_by_axis[o] for o in ax_order if o != ax), np.zeros_like(log_img))
+                info = axes_info[ax]
+                p_nat = float(info["period_native_px"])
+                p_bins = float(info["period_bins"])
+                fn = float(info["freq_native"])
+                tilt = float(info["tilt_cyc_per_native_orth_px"])
+                fy = tilt if ax == "x" else fn
+                fx = fn if ax == "x" else tilt
 
-            hp_res = _period_exact_highpass_2d(log_img - other_pred, w_obs, ax, p_bins)
-            knot_ys, knot_xs = _build_bandlimited_knot_grid((h, w), ax, p_nat)
-            by_mat = _linear_bspline_hat_matrix(ys32, knot_ys)
-            bx_mat = _linear_bspline_hat_matrix(xs32, knot_xs)
-            reg_phase = _biharmonic_penalty_2d(len(knot_ys), len(knot_xs), lam_grad=0.10, lam_biharm=0.55)
+                hp_res = _period_exact_highpass_2d(log_img - other_pred, w_obs, ax, p_bins)
+                knot_ys, knot_xs = _build_bandlimited_knot_grid((h, w), ax, p_nat)
+                by_mat = _linear_bspline_hat_matrix(ys32, knot_ys)
+                bx_mat = _linear_bspline_hat_matrix(xs32, knot_xs)
+                reg_phase = _biharmonic_penalty_2d(len(knot_ys), len(knot_xs), lam_grad=0.10, lam_biharm=0.55)
 
-            phi_base = fy * ys32[:, None] + fx * xs32[None, :]
-            c1_k, s1_k = _solve_quadrature_mode_knots_irls(
-                hp_res,
-                w_obs,
-                np.cos(2.0 * np.pi * phi_base),
-                np.sin(2.0 * np.pi * phi_base),
-                by_mat,
-                bx_mat,
-                reg_phase,
-                n_irls=3,
-            )
-            z1_knots = c1_k - 1j * s1_k
-            knot_w = by_mat.T @ w_obs @ bx_mat
-            z1_ref = complex(np.sum(z1_knots * knot_w) / max(float(np.sum(knot_w)), 1e-12))
-            if abs(z1_ref) < 1e-12:
-                z1_ref = 1.0 + 0.0j
-            rel_phase_knots = np.angle(z1_knots * np.conj(z1_ref)) / (2.0 * np.pi)
-            amp1_k = np.abs(z1_knots)
-            med_a1 = max(float(np.median(amp1_k)), 1e-6)
-            conf_k = (knot_w / max(float(np.max(knot_w)), 1e-9)) * (amp1_k / (amp1_k + 0.25 * med_a1))
-            dphi_unwrapped = _unwrap_2d_phase_cycles(rel_phase_knots)
-            dphi_knots = np.clip(normalized_conv_2d(dphi_unwrapped, conf_k + 1e-3, sigma_yx=0.85), -0.25, 0.25)
-            phi_warped32 = phi_base + (by_mat @ dphi_knots @ bx_mat.T)
+                phi_base = fy * ys32[:, None] + fx * xs32[None, :]
+                c1_k, s1_k = _solve_quadrature_mode_knots_irls(
+                    hp_res,
+                    w_obs,
+                    np.cos(2.0 * np.pi * phi_base),
+                    np.sin(2.0 * np.pi * phi_base),
+                    by_mat,
+                    bx_mat,
+                    reg_phase,
+                    n_irls=3,
+                )
+                z1_knots = c1_k - 1j * s1_k
+                knot_w = by_mat.T @ w_obs @ bx_mat
+                z1_ref = complex(np.sum(z1_knots * knot_w) / max(float(np.sum(knot_w)), 1e-12))
+                if abs(z1_ref) < 1e-12:
+                    z1_ref = 1.0 + 0.0j
+                rel_phase_knots = np.angle(z1_knots * np.conj(z1_ref)) / (2.0 * np.pi)
+                amp1_k = np.abs(z1_knots)
+                med_a1 = max(float(np.median(amp1_k)), 1e-6)
+                conf_k = (knot_w / max(float(np.max(knot_w)), 1e-9)) * (amp1_k / (amp1_k + 0.25 * med_a1))
+                dphi_unwrapped = _unwrap_2d_phase_cycles(rel_phase_knots, conf_k)
+                dphi_knots = np.clip(normalized_conv_2d(dphi_unwrapped, conf_k + 1e-3, sigma_yx=0.85), -0.25, 0.25)
+                phi_warped32 = phi_base + (by_mat @ dphi_knots @ bx_mat.T)
 
-            k_max = min(8, int(math.floor(1.0 / (3.0 * (fn * DOWNSAMPLE)))))
-            k_list = list(range(1, max(1, k_max) + 1))
-            cols = [np.cos(2.0 * np.pi * k * phi_warped32).ravel() for k in k_list] + [
-                np.sin(2.0 * np.pi * k * phi_warped32).ravel() for k in k_list
-            ]
-            design_w = np.column_stack(cols)
-            amp1_32 = np.maximum(by_mat @ amp1_k @ bx_mat.T, 0.2 * med_a1)
-            w_harm = w_obs.ravel() * (amp1_32.ravel() / max(med_a1, 1e-6))
-            dw = design_w * w_harm[:, None]
-            beta_w = _spd_solve(
-                design_w.T @ dw + 1e-12 * np.eye(design_w.shape[1]),
-                dw.T @ hp_res.ravel(),
-            )
-            nk = len(k_list)
-            ak_raw, bk_raw = beta_w[:nk], beta_w[nk:]
-            harm_amps = np.hypot(ak_raw, bk_raw)
-            cut_h = 0.035 * float(np.max(harm_amps))
+                k_max = min(12, int(math.floor(1.0 / (2.8 * (fn * DOWNSAMPLE)))))
+                k_list = list(range(1, max(1, k_max) + 1))
+                cols = [np.cos(2.0 * np.pi * k * phi_warped32).ravel() for k in k_list] + [
+                    np.sin(2.0 * np.pi * k * phi_warped32).ravel() for k in k_list
+                ]
+                design_w = np.column_stack(cols)
+                amp1_32 = np.maximum(by_mat @ amp1_k @ bx_mat.T, 0.2 * med_a1)
+                w_harm = w_obs.ravel() * (amp1_32.ravel() / max(med_a1, 1e-6))
+                dw = design_w * w_harm[:, None]
+                beta_w = _spd_solve(
+                    design_w.T @ dw + 1e-12 * np.eye(design_w.shape[1]),
+                    dw.T @ hp_res.ravel(),
+                )
+                nk = len(k_list)
+                ak_raw, bk_raw = beta_w[:nk], beta_w[nk:]
+                harm_amps = np.hypot(ak_raw, bk_raw)
+                cut_h = 0.025 * float(np.max(harm_amps))
 
-            t_raw32_grid = np.zeros_like(lut_grid)
-            t_deconv_grid = np.zeros_like(lut_grid)
-            kept_harmonics = []
-            for idx_k, k in enumerate(k_list):
-                if k > 1 and harm_amps[idx_k] < cut_h:
-                    continue
-                kept_harmonics.append(int(k))
-                ak, bk = float(ak_raw[idx_k]), float(bk_raw[idx_k])
-                ang_g = 2.0 * np.pi * k * lut_grid
-                wave_k = ak * np.cos(ang_g) + bk * np.sin(ang_g)
-                t_raw32_grid += wave_k
-                inv_s = 1.0 / (discrete_sinc_32(k * fy) * discrete_sinc_32(k * fx))
-                t_deconv_grid += inv_s * wave_k
+                t_raw32_grid = np.zeros_like(lut_grid)
+                t_deconv_grid = np.zeros_like(lut_grid)
+                kept_harmonics = []
+                for idx_k, k in enumerate(k_list):
+                    if k > 1 and harm_amps[idx_k] < cut_h:
+                        continue
+                    kept_harmonics.append(int(k))
+                    ak, bk = float(ak_raw[idx_k]), float(bk_raw[idx_k])
+                    ang_g = 2.0 * np.pi * k * lut_grid
+                    wave_k = ak * np.cos(ang_g) + bk * np.sin(ang_g)
+                    t_raw32_grid += wave_k
+                    inv_s = 1.0 / (discrete_sinc_32(k * fy) * discrete_sinc_32(k * fx))
+                    t_deconv_grid += inv_s * wave_k
 
-            rms_raw = max(float(np.sqrt(np.mean(t_raw32_grid**2))), 1e-9)
-            t_raw32_unit = (t_raw32_grid - float(t_raw32_grid.mean())) / rms_raw
-            t_deconv_scaled = (t_deconv_grid - float(t_deconv_grid.mean())) / rms_raw
+                rms_raw = max(float(np.sqrt(np.mean(t_raw32_grid**2))), 1e-9)
+                t_raw32_unit = (t_raw32_grid - float(t_raw32_grid.mean())) / rms_raw
+                t_deconv_scaled = (t_deconv_grid - float(t_deconv_grid.mean())) / rms_raw
 
-            dt_dphi_grid = np.gradient(np.pad(t_raw32_unit, 2, mode="wrap"))[2:-2] * float(len(lut_grid))
-            t_at_32 = _eval_periodic_cubic_lut(phi_warped32, t_raw32_unit)
-            reg_amp = _biharmonic_penalty_2d(len(knot_ys), len(knot_xs), lam_grad=0.05, lam_biharm=0.30)
-            amp_knots = _solve_scalar_envelope_knots_irls(
-                hp_res, w_obs, t_at_32, by_mat, bx_mat, reg_amp, lower_bound=0.0, upper_bound=0.60, n_irls=3
-            )
-            amp32 = np.maximum(by_mat @ amp_knots @ bx_mat.T, 1e-4)
-            dt_at_32 = _eval_periodic_cubic_lut(phi_warped32, dt_dphi_grid)
-            ddphi_knots = _solve_scalar_envelope_knots_irls(
-                hp_res - amp32 * t_at_32,
-                w_obs,
-                amp32 * dt_at_32,
-                by_mat,
-                bx_mat,
-                reg_phase * 1.5,
-                lower_bound=-0.06,
-                upper_bound=0.06,
-                n_irls=2,
-            )
-            dphi_knots = np.clip(dphi_knots + ddphi_knots, -0.28, 0.28)
-            phi_warped32 = phi_base + (by_mat @ dphi_knots @ bx_mat.T)
-            t_at_32 = _eval_periodic_cubic_lut(phi_warped32, t_raw32_unit)
-            amp_knots = _solve_scalar_envelope_knots_irls(
-                hp_res, w_obs, t_at_32, by_mat, bx_mat, reg_amp, lower_bound=0.0, upper_bound=0.60, n_irls=3
-            )
+                dt_dphi_grid = np.gradient(np.pad(t_raw32_unit, 2, mode="wrap"))[2:-2] * float(len(lut_grid))
+                t_at_32 = _eval_periodic_cubic_lut(phi_warped32, t_raw32_unit)
+                # Gentle first-derivative penalty preserves linearly ramping shading all the way to slide edges
+                reg_amp = _biharmonic_penalty_2d(len(knot_ys), len(knot_xs), lam_grad=0.012, lam_biharm=0.30)
+                amp_knots = _solve_scalar_envelope_knots_irls(
+                    hp_res, w_obs, t_at_32, by_mat, bx_mat, reg_amp, lower_bound=0.0, upper_bound=0.60, n_irls=3
+                )
+                amp32 = np.maximum(by_mat @ amp_knots @ bx_mat.T, 1e-4)
+                dt_at_32 = _eval_periodic_cubic_lut(phi_warped32, dt_dphi_grid)
+                ddphi_knots = _solve_scalar_envelope_knots_irls(
+                    hp_res - amp32 * t_at_32,
+                    w_obs,
+                    amp32 * dt_at_32,
+                    by_mat,
+                    bx_mat,
+                    reg_phase * 1.5,
+                    lower_bound=-0.06,
+                    upper_bound=0.06,
+                    n_irls=2,
+                )
+                dphi_knots = np.clip(dphi_knots + ddphi_knots, -0.28, 0.28)
+                phi_warped32 = phi_base + (by_mat @ dphi_knots @ bx_mat.T)
+                t_at_32 = _eval_periodic_cubic_lut(phi_warped32, t_raw32_unit)
+                amp_knots = _solve_scalar_envelope_knots_irls(
+                    hp_res, w_obs, t_at_32, by_mat, bx_mat, reg_amp, lower_bound=0.0, upper_bound=0.60, n_irls=3
+                )
 
-            taper_knots = np.clip(sp_taper(knot_ys, knot_xs), 0.0, 1.0)
-            amp_knots_tapered = np.clip(amp_knots * taper_knots, 0.0, 0.60)
-            inv_c2, inv_c3 = _fit_log_inv_mean_coeffs(t_deconv_scaled)
+                taper_knots = np.clip(sp_taper(knot_ys, knot_xs), 0.0, 1.0)
+                amp_knots_tapered = np.clip(amp_knots * taper_knots, 0.0, 0.60)
+                inv_c2, inv_c3 = _fit_log_inv_mean_coeffs(t_deconv_scaled)
 
-            pred_by_axis[ax] = (by_mat @ amp_knots_tapered @ bx_mat.T) * t_at_32
-            axis_models_by_ax[ax] = {
-                "axis": ax,
-                "fy": fy,
-                "fx": fx,
-                "period_native_pixels": p_nat,
-                "frequency_cycles_per_native_pixel": fn,
-                "supported_harmonics": kept_harmonics,
-                "knot_ys": _round_floats(knot_ys, 3),
-                "knot_xs": _round_floats(knot_xs, 3),
-                "amp_knots": _round_floats(amp_knots_tapered, 6),
-                "dphi_knots": _round_floats(dphi_knots, 6),
-                "lut_deconv": _round_floats(t_deconv_scaled, 6),
-                "inv_c2": round(inv_c2, 6),
-                "inv_c3": round(inv_c3, 6),
-            }
+                phi_warped_by_axis[ax] = phi_warped32
+                pred_by_axis[ax] = (by_mat @ amp_knots_tapered @ bx_mat.T) * t_at_32
+                axis_models_by_ax[ax] = {
+                    "axis": ax,
+                    "fy": fy,
+                    "fx": fx,
+                    "period_native_pixels": p_nat,
+                    "frequency_cycles_per_native_pixel": fn,
+                    "supported_harmonics": kept_harmonics,
+                    "knot_ys": _round_floats(knot_ys, 3),
+                    "knot_xs": _round_floats(knot_xs, 3),
+                    "amp_knots": _round_floats(amp_knots_tapered, 6),
+                    "dphi_knots": _round_floats(dphi_knots, 6),
+                    "lut_deconv": _round_floats(t_deconv_scaled, 6),
+                    "inv_c2": round(inv_c2, 6),
+                    "inv_c3": round(inv_c3, 6),
+                }
+
+    _fit_axes(active_axes, n_passes)
+
+    # Post-fit self-verification: drop any axis that fails to genuinely suppress periodic harmonic power
+    verified_axes = []
+    for ax in active_axes:
+        checkpoint()
+        supp_db = _axis_harmonic_suppression_db(
+            log_img, log_img - pred_by_axis[ax], clean, ax, float(axes_info[ax]["period_bins"])
+        )
+        if supp_db >= 1.85:
+            verified_axes.append(ax)
+    if not verified_axes:
+        return None, [], (1.0, 1.0)
+    if len(verified_axes) < len(active_axes):
+        active_axes = verified_axes
+        pred_by_axis = {ax: np.zeros_like(log_img) for ax in active_axes}
+        axis_models_by_ax = {}
+        phi_warped_by_axis = {}
+        _fit_axes(active_axes, 1)
 
     cross_modes = []
-    if "x" in axes_info and "y" in axes_info:
+    if "x" in active_axes and "y" in active_axes:
         fx0 = float(axes_info["x"]["freq_native"])
         fy0 = float(axes_info["y"]["freq_native"])
         rem = log_img - pred_by_axis["x"] - pred_by_axis["y"]
-        rem -= gaussian_filter(rem, sigma=0.9 * p_bins_min, mode="nearest")
-        k_ys, k_xs = _build_bandlimited_knot_grid(
-            (h, w), "2d", max(axes_info["x"]["period_native_px"], axes_info["y"]["period_native_px"])
-        )
-        by_c = _linear_bspline_hat_matrix(ys32, k_ys)
-        bx_c = _linear_bspline_hat_matrix(xs32, k_xs)
-        reg_c = _biharmonic_penalty_2d(len(k_ys), len(k_xs), lam_grad=0.25, lam_biharm=1.20)
-        tk_c = np.clip(sp_taper(k_ys, k_xs), 0.0, 1.0)
-        inv_s2d = 1.0 / (discrete_sinc_32(fy0) * discrete_sinc_32(fx0))
-        for sgn in (1.0, -1.0):
-            fy_c, fx_c = sgn * fy0, fx0
-            phi_c = 2.0 * np.pi * (fy_c * ys32[:, None] + fx_c * xs32[None, :])
-            cc_c, ss_c = np.cos(phi_c), np.sin(phi_c)
-            ck_c, sk_c = _solve_quadrature_mode_knots_irls(rem, w_obs, cc_c, ss_c, by_c, bx_c, reg_c, n_irls=2)
-            if float(np.max(np.hypot(ck_c, sk_c))) >= 0.002:
-                rem -= (by_c @ ck_c @ bx_c.T) * cc_c + (by_c @ sk_c @ bx_c.T) * ss_c
-                cross_modes.append(
-                    {
-                        "fy": fy_c,
-                        "fx": fx_c,
-                        "knot_ys": _round_floats(k_ys, 3),
-                        "knot_xs": _round_floats(k_xs, 3),
-                        "c_knots": _round_floats(ck_c * inv_s2d * tk_c, 6),
-                        "s_knots": _round_floats(sk_c * inv_s2d * tk_c, 6),
-                    }
-                )
+        rem = _period_exact_highpass_2d(rem, w_obs, "x", float(axes_info["x"]["period_bins"]))
+        rem = _period_exact_highpass_2d(rem, w_obs, "y", float(axes_info["y"]["period_bins"]))
+
+        # Fast warped-phase 2D inner-product screen over tile-corner harmonic pairs (|ky|<=5, 1<=kx<=5, |ky|+kx<=6)
+        w_sum = max(float(np.sum(w_obs)), 1e-12)
+        wr_all = w_obs * rem
+        phi_y_w = phi_warped_by_axis["y"]
+        phi_x_w = phi_warped_by_axis["x"]
+        ey1 = np.exp(-1j * 2.0 * np.pi * phi_y_w)
+        ex1 = np.exp(-1j * 2.0 * np.pi * phi_x_w)
+        ey_pows: dict[int, np.ndarray] = {1: ey1}
+        ex_pows: dict[int, np.ndarray] = {1: ex1}
+        for k_pow in range(2, 6):
+            ey_pows[k_pow] = ey_pows[k_pow - 1] * ey1
+            ex_pows[k_pow] = ex_pows[k_pow - 1] * ex1
+
+        screened: list[tuple[float, int, int]] = []
+        max_primary_proj = 0.0
+        for kx_i in range(1, 6):
+            if kx_i * fx0 * DOWNSAMPLE > 0.34:
+                continue
+            ex_k = ex_pows[kx_i]
+            for ky_abs in range(1, 6):
+                if ky_abs + kx_i > 6 or ky_abs * fy0 * DOWNSAMPLE > 0.34:
+                    continue
+                ey_pos = ey_pows[ky_abs]
+                is_primary = ky_abs == 1 and kx_i == 1
+                thr = 0.0012 if is_primary else (0.0022 if ky_abs + kx_i <= 4 else 0.0028)
+                for sgn, ey_term in ((1, ey_pos), (-1, np.conj(ey_pos))):
+                    ky_i = sgn * ky_abs
+                    proj_amp = 2.0 * abs(complex(np.sum(wr_all * ey_term * ex_k))) / w_sum
+                    if is_primary:
+                        max_primary_proj = max(max_primary_proj, proj_amp)
+                    if proj_amp >= thr:
+                        screened.append((proj_amp, ky_i, kx_i))
+
+        # Prioritize primary (+/-1, 1) first, then strongest higher 2D corner modes
+        screened.sort(key=lambda item: (1 if (abs(item[1]) == 1 and item[2] == 1) else 0, item[0]), reverse=True)
+        max_cross = 16 if max_primary_proj >= 0.004 else 8
+        selected_pairs = screened[:max_cross]
+
+        if selected_pairs:
+            p_max_nat = max(axes_info["x"]["period_native_px"], axes_info["y"]["period_native_px"])
+            k_ys_p, k_xs_p = _build_bandlimited_knot_grid((h, w), "2d", p_max_nat, max_knots_per_axis=14)
+            by_p = _linear_bspline_hat_matrix(ys32, k_ys_p)
+            bx_p = _linear_bspline_hat_matrix(xs32, k_xs_p)
+            reg_p = _biharmonic_penalty_2d(len(k_ys_p), len(k_xs_p), lam_grad=0.04, lam_biharm=0.45)
+            tk_p = np.clip(sp_taper(k_ys_p, k_xs_p), 0.0, 1.0)
+
+            k_ys_m, k_xs_m = _build_bandlimited_knot_grid((h, w), "2d", 1.25 * p_max_nat, max_knots_per_axis=12)
+            by_m = _linear_bspline_hat_matrix(ys32, k_ys_m)
+            bx_m = _linear_bspline_hat_matrix(xs32, k_xs_m)
+            reg_m = _biharmonic_penalty_2d(len(k_ys_m), len(k_xs_m), lam_grad=0.05, lam_biharm=0.55)
+            tk_m = np.clip(sp_taper(k_ys_m, k_xs_m), 0.0, 1.0)
+
+            k_ys_h, k_xs_h = _build_bandlimited_knot_grid((h, w), "2d", 1.50 * p_max_nat, max_knots_per_axis=10)
+            by_h = _linear_bspline_hat_matrix(ys32, k_ys_h)
+            bx_h = _linear_bspline_hat_matrix(xs32, k_xs_h)
+            reg_h = _biharmonic_penalty_2d(len(k_ys_h), len(k_xs_h), lam_grad=0.06, lam_biharm=0.65)
+            tk_h = np.clip(sp_taper(k_ys_h, k_xs_h), 0.0, 1.0)
+
+            # Robust Huber weights on rem computed once for fast single-iteration higher-order solves
+            active_rem = w_obs > 1e-4
+            if active_rem.any():
+                rem_mad = 1.4826 * float(np.median(np.abs(rem[active_rem] - np.median(rem[active_rem]))))
+                rem_delta = max(1.345 * rem_mad, 0.02)
+                w_rem = w_obs * np.minimum(1.0, rem_delta / np.maximum(np.abs(rem), 1e-12))
+            else:
+                w_rem = w_obs
+
+            for _proj, ky_i, kx_i in selected_pairs:
+                checkpoint()
+                fy_c, fx_c = ky_i * fy0, kx_i * fx0
+                order_c = abs(ky_i) + kx_i
+                phi_c = 2.0 * np.pi * (fy_c * ys32[:, None] + fx_c * xs32[None, :])
+                cc_c, ss_c = np.cos(phi_c), np.sin(phi_c)
+                if order_c <= 2:
+                    ck_c, sk_c = _solve_quadrature_mode_knots_irls(rem, w_obs, cc_c, ss_c, by_p, bx_p, reg_p, n_irls=2)
+                    by_u, bx_u, k_ys_u, k_xs_u, tk_u = by_p, bx_p, k_ys_p, k_xs_p, tk_p
+                    min_peak, min_med = 0.0025, 0.0012
+                elif order_c == 3:
+                    ck_c, sk_c = _solve_quadrature_mode_knots_irls(rem, w_rem, cc_c, ss_c, by_m, bx_m, reg_m, n_irls=1)
+                    by_u, bx_u, k_ys_u, k_xs_u, tk_u = by_m, bx_m, k_ys_m, k_xs_m, tk_m
+                    min_peak, min_med = 0.0038, 0.0018
+                else:
+                    ck_c, sk_c = _solve_quadrature_mode_knots_irls(rem, w_rem, cc_c, ss_c, by_h, bx_h, reg_h, n_irls=1)
+                    by_u, bx_u, k_ys_u, k_xs_u, tk_u = by_h, bx_h, k_ys_h, k_xs_h, tk_h
+                    min_peak, min_med = 0.0038, 0.0018
+                amp_c = np.hypot(ck_c, sk_c)
+                if float(np.max(amp_c)) >= min_peak and float(np.median(amp_c)) >= min_med:
+                    pred_c = (by_u @ ck_c @ bx_u.T) * cc_c + (by_u @ sk_c @ bx_u.T) * ss_c
+                    inv_s2d = 1.0 / (discrete_sinc_32(fy_c) * discrete_sinc_32(fx_c))
+                    rem -= pred_c
+                    cross_modes.append(
+                        {
+                            "fy": fy_c,
+                            "fx": fx_c,
+                            "knot_ys": _round_floats(k_ys_u, 3),
+                            "knot_xs": _round_floats(k_xs_u, 3),
+                            "c_knots": _round_floats(ck_c * inv_s2d * tk_u, 6),
+                            "s_knots": _round_floats(sk_c * inv_s2d * tk_u, 6),
+                        }
+                    )
 
     ax_list = [axis_models_by_ax[ax] for ax in active_axes]
     provisional = {"axis_models": ax_list, "cross_modes": cross_modes, "dark_offset": round(d_c, 4), "scale": 1.0}
@@ -1339,7 +1702,7 @@ def fit_qhd_prediction(
                 d_c = float(darks[row])
                 fg = fgs[row]
                 ch_model, axes_sum, bounds = _fit_qhd_channel(img, d_c, fg, axes_info, ys32, xs32, (h, w))
-                if bounds[1] - bounds[0] > 1e-4 or abs(bounds[0] - 1.0) > 1e-4:
+                if ch_model is not None and (bounds[1] - bounds[0] > 1e-4 or abs(bounds[0] - 1.0) > 1e-4):
                     rec.update(
                         status="accepted",
                         applied=True,
