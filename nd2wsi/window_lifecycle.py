@@ -10,12 +10,13 @@ macOS, pythonnet's System on Windows) are loaded only at dispatch time.
 from __future__ import annotations
 
 import json
+import re
 import sys
 import threading
 import time
 import uuid
 from collections.abc import Callable
-from typing import Protocol
+from typing import Literal, Protocol
 
 
 class _ViewerNotAnswering(RuntimeError):
@@ -569,6 +570,7 @@ class WindowCloseCoordinator(UpdateShutdownCoordinator):
         self._approved = False
         self._forced = False
         self._failed_closes = 0  # consecutive handshakes the viewer did not answer
+        self._lut_retry_available = False
         self._close_listeners: list[Callable[[], None]] = []
 
     def approve_close(self, reason: str) -> None:
@@ -605,14 +607,31 @@ class WindowCloseCoordinator(UpdateShutdownCoordinator):
 
     def on_closing(self) -> bool:
         # Runs on the UI thread; reads plain attributes only, never blocks.
+        return self._begin_close() == "approved"
+
+    def retry_window_close(self, nonce: str) -> bool:
+        """Start a new guarded close for the shell's LUT recovery dialog.
+
+        A nonce identifies this retry only. It never approves a close, and is
+        never queued to be picked up by a subsequent native or Sparkle request.
+        """
+        if not isinstance(nonce, str) or not re.fullmatch(r"[0-9a-f]{32}", nonce):
+            return False
+        return self._begin_close(nonce) == "started"
+
+    def _begin_close(self, retry_nonce: str | None = None) -> Literal["approved", "started", "vetoed"]:
         idle_page = self._page_never_ready_without_slides()
         with self._lock:
             if self._approved or self._forced:
-                return True
+                return "approved"
             if self._running:
-                return False
+                return "vetoed"
             ownership = self._ownership()
-            request_id = uuid.uuid4().hex
+            if retry_nonce is not None and not self._lut_retry_available:
+                return "vetoed"
+            # _flush_panes adds a fresh suffix. Sparkle never uses this prefix.
+            prefix = "manual-close-" if retry_nonce is None else f"manual-close-{retry_nonce}-"
+            request_id = prefix + uuid.uuid4().hex
             # An aborted update stopped this window's server and no slide
             # opened a new one: its panes saved before it and stay frozen.
             torn_down = ownership.torn_down and self.api._httpd is None
@@ -627,6 +646,7 @@ class WindowCloseCoordinator(UpdateShutdownCoordinator):
                 approved = True
             else:
                 approved = False
+                self._lut_retry_available = False
                 self._running = True
                 self._request_id = request_id
                 cancelled = self._cancelled = threading.Event()
@@ -635,11 +655,11 @@ class WindowCloseCoordinator(UpdateShutdownCoordinator):
                 ask_to_force = self._failed_closes > 0
         if preparing_update:
             self._refuse_close_while_preparing_update()
-            return False
+            return "vetoed"
         if approved:
             self._log("Native close allowed: " + ("the page never became ready and no slide is open" if idle_page
                                                   else "an update already saved the panes and stopped the server"))
-            return True
+            return "approved"
         try:
             threading.Thread(target=self._close_worker, args=(request_id, cancelled, ask_to_force),
                              name="window-safe-close", daemon=True).start()
@@ -647,7 +667,8 @@ class WindowCloseCoordinator(UpdateShutdownCoordinator):
             self._finish_request(request_id)
             self.api._status = f"Window remains open: could not begin saving ({exc})."
             self._log(self.api._status)
-        return False
+            return "vetoed"
+        return "started"
 
     def _refuse_close_while_preparing_update(self) -> None:
         """Keep the window open, and say why, while Sparkle preparation owns it.
@@ -708,6 +729,10 @@ class WindowCloseCoordinator(UpdateShutdownCoordinator):
             reason = result.get("error") if isinstance(result, dict) else None
             if isinstance(result, dict) and result.get("unanswered"):
                 raise _ViewerNotAnswering(reason or "the viewer did not confirm its saved state")
+            if isinstance(result, dict) and result.get("lutRecovery") is True:
+                with self._lock:
+                    if self._request_id == request_id and not cancelled.is_set():
+                        self._lut_retry_available = True
             raise RuntimeError(reason or "annotations were not confirmed saved")
         deadline = time.monotonic() + self._DRAIN_TIMEOUT
         while self._is_current(request_id, cancelled):

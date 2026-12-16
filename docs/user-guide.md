@@ -166,6 +166,18 @@ GeoJSON uses the matching image's full-resolution pixel coordinates. Points, lin
 
 QuPath ellipses, geometry collections, and annotations tied to a non-default channel, Z plane, or time point are not supported. Convert ellipses to polygons before export. Ordinary native JSON and GeoJSON imports allow up to 8 MB (8,000,000 UTF-8 bytes) for the file and for the resulting set of marks, including retained sidecar marks. Each GeoJSON file can contain up to 10,000 features and 250,000 coordinate points in total. GeoJSON export checks the complete collection before download, including marks from several imports. An invalid feature or an exceeded limit leaves the marks in place. In a multiseries stack, older files with an ambiguous series number can be re-exported from their original series.
 
+### Recover unsaved LUTs
+
+If a save fails when you quit, the desktop viewer keeps your window open and lists the affected slides. Choose **Keep editing** to return to the viewer. For a full disk, a busy file or a permission problem, resolve the issue and choose **Retry saves and quit**. If the original image changed, export your adjustments before reopening it.
+
+Choose **Export unsaved LUTs…** and verify the JSON file was saved. It contains the available unsaved channel ranges, gamma, custom colors and matching information for each affected slide. Keep this file private if slide or channel names are sensitive. Exporting does not mark the settings as saved.
+
+1. Open the matching acquisition and series in an independent pane.
+2. In **Annotations → View bookmarks**, choose **Recover LUTs…** and select the JSON file.
+3. Check the proposed channel count and choose **Apply recovered LUTs**. Check the save indicator. Repeat for each affected slide using the same file.
+
+The viewer checks the source fingerprint, selection, dimensions, pixel type and channel order. A missing source identity or ambiguous match requires manual review. Use **Type LUT** for individual ranges if you cannot match a slide. Visibility is unchanged. **Quit without saving LUTs…** requires a second confirmation and discards the listed changes on exit. Other pending work can still block quitting.
+
 ### Return to a named field of view
 
 In **Annotations → View bookmarks**, enter a name and choose **Save view…** to download a `.view.json` file. Open the matching acquisition in the standard viewer and choose **Restore view…**, or press **Shift+B** with the slide focused. It selects the saved series and T/P/Z plane, then restores the image center, magnification, rotation and flip. Each file holds one named view.

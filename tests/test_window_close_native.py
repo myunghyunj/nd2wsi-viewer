@@ -129,6 +129,35 @@ def test_second_close_while_saving_is_refused_without_a_second_request(winforms)
     assert w.window.closed_count == 1
 
 
+@pytest.mark.parametrize("failure", ["annotation", "export"])
+def test_lut_retry_checks_other_blockers_and_never_carries_over_to_another_close(winforms, failure):
+    w = winforms
+    nonce = "b" * 32
+    w.window.flush_reply = {"ok": False, "error": "LUT unavailable", "lutRecovery": True}
+    w.window.user_close()
+    until(lambda: not w.guard._running)
+    if failure == "annotation":
+        w.window.flush_reply = {"ok": False, "error": "annotation conflict"}
+    else:
+        w.window.flush_reply = {"ok": True, "panes": 9}
+        w.api.update_block_reason.return_value = "Waiting for an export"
+    assert w.guard.retry_window_close(nonce)
+    until(lambda: not w.guard._running)
+    assert not w.window.is_closed
+    assert not w.guard.retry_window_close(nonce)
+    assert not w.guard.retry_window_close("d" * 32)
+    w.window.create_confirmation_dialog.assert_not_called()
+    w.api.update_block_reason.return_value = None
+    w.window.flush_reply = {"ok": True, "panes": 9}
+    w.window.user_close()
+    until(lambda: w.window.is_closed)
+    wires = [wire_id(s, "nd2wsiPrepareForUpdate") for s in w.window.scripts if "nd2wsiPrepareForUpdate" in s]
+    assert len(wires) == 3
+    assert wires[1].startswith(f"manual-close-{nonce}-")
+    assert nonce not in wires[0] and nonce not in wires[2]
+    assert [wire_id(s, "nd2wsiCancelUpdate") for s in w.window.scripts if "nd2wsiCancelUpdate" in s] == wires[:2]
+
+
 def test_closed_event_cancels_a_running_request_and_a_late_reply_cannot_close(winforms):
     w = winforms
     w.window.auto_reply = False
@@ -433,6 +462,29 @@ def smoke(monkeypatch, tmp_path, win32):
     api, _ = app.create_app_window(None)
     api._close_coordinator._FLUSH_TIMEOUT = 2.0
     return SimpleNamespace(api=api, window=window)
+
+
+def test_lut_retry_bridge_binds_one_guarded_manual_close_to_the_dialog_nonce(smoke):
+    api, window = smoke.api, smoke.window
+    nonce = "0123456789abcdef" * 2
+    assert api.retry_window_close(nonce) is False  # no refusal
+    window.flush_reply = {"ok": False, "error": "LUT unavailable", "lutRecovery": True}
+    window.user_close()
+    until(lambda: not api._close_coordinator._running)
+    first = wire_id(window.scripts[0], "nd2wsiPrepareForUpdate")
+    assert re.fullmatch(r"manual-close-[0-9a-f]{32}-[0-9a-f]{32}", first)
+    for invalid in (None, 1, {}, "", nonce.upper(), nonce[:-1], nonce + "-", nonce + "\n"):
+        assert api.retry_window_close(invalid) is False
+    window.auto_reply = False
+    assert api.retry_window_close(nonce) is True
+    until(lambda: window.pending_callbacks)
+    retry = wire_id(window.scripts[-1], "nd2wsiPrepareForUpdate")
+    assert re.fullmatch("manual-close-" + nonce + r"-[0-9a-f]{32}-[0-9a-f]{32}", retry)
+    assert api.retry_window_close("a" * 32) is False  # busy
+    assert not window.is_closed
+    window.reply(window.pending_callbacks[0], {"ok": True, "panes": 9})
+    until(lambda: window.is_closed and not api._close_coordinator._running)
+    assert window.closed_count == 1 and window.destroy_threads == [window.native.thread]
 
 
 @pytest.mark.parametrize("failure", ["lut", "never-ready"])

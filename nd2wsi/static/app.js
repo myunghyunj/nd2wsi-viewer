@@ -33,6 +33,7 @@ const state = {
   shadingCommandSeq: -1,
   lutAutoRange: false, // ND2 opens fitted; axis navigation never changes contrast
   lutAutoPending: [], // one initial adjustment; manual edits always take priority
+  fittingInitialLut: false,
   roi: null, // {x, y, w, h} in level-0 pixels
   roiSite: null, // plate site that owns the ROI; null for WSI or no ROI
   roiOverlayEl: null, // projected SVG polygon in raw image coordinates
@@ -58,6 +59,7 @@ const state = {
   annFailedSaves: new Map(), // URL -> latest captured payload that still needs retry
   quitPreparing: false,
   quitRequestId: null,
+  failedLutRevision: null,
   annLoadSeq: 0, // only the newest sidecar load may install its items
   tabCount: 0, // supplied by the same-origin shell for conditional Cmd+digit handling
   pixel: {
@@ -545,6 +547,7 @@ async function init() {
   wireTools();
   wireAstromap();
   wireViewBookmarks();
+  wireLutRecovery();
   syncFrameScopedControls();
   wireKeys();
   loadAnnotations();
@@ -815,9 +818,10 @@ function acceptLutHistograms(channels) {
   channels.forEach((histogram, i) => {
     const widget = state.lutWidgets[i];
     if (!widget || !widget.setHistogram(histogram)) return;
-    if (state.lutAutoPending[i]) {
+    if (state.lutAutoPending[i] && !state.quitPreparing) {
       state.lutAutoPending[i] = false;
-      widget.auto();
+      state.fittingInitialLut = true;
+      try { widget.auto(); } finally { state.fittingInitialLut = false; }
     }
   });
 }
@@ -2021,7 +2025,7 @@ async function runLutClipboard(action) {
         if (!navigator.clipboard?.readText) throw new Error("Clipboard reading is unavailable in this browser");
         text = await navigator.clipboard.readText();
       }
-      if (state.info !== info) return; // Do not apply a late read to a replaced slide.
+      if (state.info !== info || state.quitPreparing || state.sceneSwitching) return;
       const plan = transfer.planPaste(text, info.channels, info.dtype);
       plan.updates.forEach(({ index, lut }) => state.lutWidgets[index].setLut(lut));
       if (plan.updates.length) applyLuts.flush();
@@ -2174,7 +2178,9 @@ function buildLutRow(i, ch, winLabel) {
           window.Nd2LutTransfer.fitsChannel(state.info.channels[index],
             window.Nd2LutTransfer.currentLut(state.info.channels[index], value), state.info.dtype));
       }
-      if (!state.lutHandoffOutsideSavedRange) state.lutPersistence?.changed();
+      if (!state.lutHandoffOutsideSavedRange) {
+        state.lutPersistence?.changed({ initialAuto: state.fittingInitialLut });
+      }
       applyLuts(); // shared cadence: one tile reload even for shift-drags
     },
     onFlush: () => applyLuts.flush(),
@@ -3736,15 +3742,33 @@ async function flushAnnotationsForUpdate() {
   await annotationStore.flushForUpdate();
 }
 
-async function acknowledgeUpdatePreparation(requestId) {
+async function acknowledgeUpdatePreparation(requestId, discardLut = null) {
   state.quitRequestId = requestId;
+  const paneInstanceId = state.viewportRelay?.commandGate?.paneInstanceId;
+  let flushingLut = false;
   let reply;
   try {
     await flushAnnotationsForUpdate();
-    await state.lutPersistence?.flush();
+    if (!state.quitPreparing || state.quitRequestId !== requestId) return;
+    flushingLut = true;
+    const lut = state.lutPersistence;
+    // Authorisation belongs to this exact failed edit in this instance of
+    // this pane. A new edit, reloaded pane or outstanding save requires flush.
+    const skip = discardLut && paneInstanceId && discardLut.paneInstanceId === paneInstanceId &&
+      Number.isSafeInteger(discardLut.revision) && discardLut.revision === state.failedLutRevision &&
+      lut?.canSkipForClose?.(discardLut.revision);
+    state.failedLutRevision = null;
+    if (!skip) await lut?.flush();
     reply = { ok: true };
   } catch (error) {
     reply = { ok: false, error: String(error.message || error).slice(0, 240) };
+    if (flushingLut && state.quitPreparing && state.quitRequestId === requestId) {
+      const recovery = state.lutPersistence?.recovery?.();
+      state.failedLutRevision = recovery?.revision ?? null;
+      Object.assign(reply, { failureKind: "lut", code: error.code || "invalid_lut",
+        status: error.status ?? null, paneInstanceId, revision: state.failedLutRevision,
+        snapshot: recovery?.snapshot ?? null });
+    }
   }
   // Cancellation or a later preparation may overtake an in-flight save.
   // The save still owns its captured annotation payload, but its reply must
@@ -3832,7 +3856,7 @@ function retryAutoSave() {
   if (state.quitPreparing) return Promise.resolve([]);
   const retries = [annotationStore.retryFailed()];
   const lut = state.lutPersistence;
-  if (lut && lut.isDirty()) retries.push(lut.flush().catch(() => {}));
+  if (lut && lut.isDirty() && lut.canRetry?.() !== false) retries.push(lut.flush().catch(() => {}));
   return Promise.all(retries);
 }
 
@@ -3848,7 +3872,7 @@ function flushAutoSaveOnPagehide() {
   if (!$("ann-editor").hidden) closeEditor(true);
   annotationStore.flushOnPagehide({ keepalive: true });
   const lut = state.lutPersistence;
-  if (lut && lut.isDirty()) lut.flush({ keepalive: true }).catch(() => {});
+  if (lut && lut.isDirty() && lut.canRetry?.() !== false) lut.flush({ keepalive: true }).catch(() => {});
 }
 
 function saveStatusPresentation(status = {}) {
@@ -4899,6 +4923,97 @@ async function restoreViewBookmark(bookmark, request) {
   } catch (error) {
     if (request === bookmarkRequest) bookmarkStatus(error.message);
   }
+}
+
+// Recovery is deliberately opt-in. A filename alone must never select an acquisition.
+function recoveredLutPlan(bundle, info) {
+  if (bundle?.format !== "nd2wsi-lut-recovery/1" || !Array.isArray(bundle.slides))
+    throw new Error("Choose an exported LUT recovery file.");
+  if (typeof info.source_identity !== "string" || !/^[0-9a-f]{64}$/.test(info.source_identity))
+    throw new Error("Cannot verify the acquisition. Use the exported values as a reference.");
+  const selection = info.selection || {};
+  const matches = bundle.slides.filter(s => s?.source === info.source_identity &&
+    s.seriesIndex === (info.seriesIndex ?? 0) &&
+    s.selection?.t === (selection.t ?? 0) &&
+    s.selection?.p === (selection.p ?? info.seriesIndex ?? 0) &&
+    s.selection?.z === (selection.z_resolved ?? selection.z ?? "mid"));
+  if (matches.length !== 1) throw new Error(matches.length
+    ? "Multiple entries match this acquisition. Review the file before choosing values."
+    : "Open the acquisition, series and plane that match this recovery file.");
+  const [s] = matches;
+  const channels = info.channels;
+  if (s.format !== "nd2wsi-lut-settings/1" || s.dtype !== info.dtype ||
+      !Array.isArray(s.dimensions) || s.dimensions.length !== 2 ||
+      s.dimensions[0] !== info.width || s.dimensions[1] !== info.height ||
+      !Array.isArray(channels) || !channels.length || channels.length > 512 ||
+      !Array.isArray(s.labels) || s.labels.length !== channels.length ||
+      !Array.isArray(s.luts) || s.luts.length !== channels.length)
+    throw new Error("The saved LUTs do not match this image.");
+  // Match the store's exact channel order, including repeated names. Check
+  // every value before updating any widget or scheduling a write.
+  return channels.map((channel, index) => {
+    const lut = s.luts[index];
+    if (typeof s.labels[index] !== "string" || s.labels[index] !== channel.label ||
+        !lut || !window.Nd2LutTransfer.fitsChannel(channel, lut, info.dtype) ||
+        ["lo", "hi", "gamma"].some(key => !Object.hasOwn(lut, key)) ||
+        Object.keys(lut).some(k => !["lo", "hi", "gamma", "color"].includes(k)) ||
+        (Object.hasOwn(lut, "color") && (info.rgb || typeof lut.color !== "string" ||
+          !/^[0-9a-fA-F]{6}$/.test(lut.color))))
+      throw new Error("Incompatible LUT for channel " + (index + 1) + ". No changes applied.");
+    return { lo: lut.lo, hi: lut.hi, gamma: lut.gamma, color: lut.color ?? channel.metadataColor };
+  });
+}
+
+function wireLutRecovery() {
+  const picker = $("lut-recovery-file"), apply = $("lut-recovery-apply");
+  let pending = null, request = 0;
+  const reset = () => { pending = null; apply.hidden = true; request++; };
+  $("lut-recovery-open").onclick = () => { reset(); picker.click(); };
+  function checkPane() {
+    if (!frameImageReady() || !activeFrameContext()?.key || state.quitPreparing || state.sceneSwitching ||
+        state.viewportRelay.compare?.enabled || state.info.storage === "overview-degraded")
+      throw new Error("Open the matching slide in an independent pane and wait for it to load.");
+  }
+  picker.onchange = async () => {
+    const file = picker.files[0];
+    picker.value = "";
+    reset();
+    if (!file) return;
+    const token = request;
+    try {
+      checkPane();
+      const owner = activeFrameContext()?.key;
+      if (file.size > 16 * 1024 * 1024) throw new Error("Choose a LUT recovery file under 16 MiB.");
+      const bundle = JSON.parse(await file.text());
+      if (token !== request) return;
+      checkPane();
+      if (owner !== activeFrameContext()?.key) throw new Error("The slide changed. Reopen the recovery file.");
+      const values = recoveredLutPlan(bundle, state.info);
+      pending = { owner, bundle };
+      apply.hidden = false;
+      bookmarkStatus("Found " + values.length + " matching channels. Applying will replace their ranges, gamma and colors.");
+    } catch (error) {
+      if (token === request) bookmarkStatus(error instanceof SyntaxError ? "Invalid LUT recovery file." : error.message);
+    }
+  };
+  apply.onclick = () => {
+    const selected = pending;
+    reset();
+    try {
+      checkPane();
+      if (!selected || selected.owner !== activeFrameContext()?.key)
+        throw new Error("The slide changed. Reopen the recovery file.");
+      const values = recoveredLutPlan(selected.bundle, state.info);
+      if (!values.every((_, i) => state.lutWidgets[i]?.setLut))
+        throw new Error("Wait for the channel controls to load.");
+      for (const [i, { color, ...lut }] of values.entries()) {
+        state.lutWidgets[i].setLut(lut);
+        if (color) setChannelColor(i, color, null, { throttle: true });
+      }
+      applyLuts.flush();
+      bookmarkStatus("Recovered LUTs applied to this slide.");
+    } catch (error) { bookmarkStatus(error.message); }
+  };
 }
 
 function wireViewBookmarks() {
@@ -6275,7 +6390,8 @@ function wireCompareRelay() {
       receiveShadingCommand(event.data);
     } else if (event.data.nd2wsi === "prepare-quit") {
       const requestId = String(event.data.requestId || "");
-      if (requestId) acknowledgeUpdatePreparation(requestId);
+      if (requestId) acknowledgeUpdatePreparation(requestId,
+        event.data.manualClose === true ? event.data.discardLut : null);
     } else if (event.data.nd2wsi === "cancel-quit") {
       cancelUpdatePreparation(String(event.data.requestId || ""));
     } else if (["viewport-request", "viewport-apply", "viewport-nudge", "display-transform", "landmark-mode"].includes(event.data.nd2wsi)) {
