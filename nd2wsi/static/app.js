@@ -547,6 +547,7 @@ async function init() {
   wireTools();
   wireAstromap();
   wireViewBookmarks();
+  wireLutRecovery();
   syncFrameScopedControls();
   wireKeys();
   loadAnnotations();
@@ -5016,7 +5017,6 @@ function wireLutRecovery() {
 }
 
 function wireViewBookmarks() {
-  wireLutRecovery();
   const name = $("bookmark-name"), file = $("bookmark-file");
   $("bookmark-save").onclick = () => {
     try {
