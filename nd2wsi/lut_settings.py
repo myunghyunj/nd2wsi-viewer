@@ -6,6 +6,7 @@ snapshot on first access and can never save into the user's settings directory.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import math
@@ -26,6 +27,8 @@ FORMAT = "nd2wsi-lut-settings/1"
 RECORD_FORMAT = "nd2wsi-lut-settings-record/1"
 MAX_BYTES = 128 * 1024
 MAX_CHANNELS = 512
+# A pane must report contention before the shell's 8-second close deadline.
+LOCK_TIMEOUT = 1.5
 _INTEGER = re.compile(r"^(?:u?int\d+|bool|[<>=|]?[iu]\d+)$")
 _HEX_COLOR = re.compile(r"^[0-9A-Fa-f]{6}$")
 _REQUIRED_LUT_KEYS = frozenset({"lo", "hi", "gamma"})
@@ -34,6 +37,52 @@ _ALLOWED_LUT_KEYS = frozenset({"lo", "hi", "gamma", "color"})
 
 class LutSettingsUnavailable(ValueError):
     """The registered source is missing, changed, or cannot be identified."""
+
+
+class LutMetadataUnverified(LutSettingsUnavailable):
+    """Only the change time moved, but the volume cannot attest to the data."""
+
+
+def failure_details(exc: Exception) -> tuple[int, str, str]:
+    """Return only stable codes and safe text. Filesystem exceptions can include full paths."""
+    if isinstance(exc, LutMetadataUnverified):
+        return (409, "source_metadata_changed",
+                "File metadata changed and the image contents could not be verified. Export the LUTs before reopening.")
+    if isinstance(exc, LutSettingsUnavailable):
+        return (409, "source_changed",
+                "The original image changed or is unavailable. Export the LUTs and check the image before reopening.")
+    if isinstance(exc, TimeoutError):
+        return 503, "lock_timeout", "LUT settings are busy. Wait a moment and retry."
+    if isinstance(exc, OSError):
+        if exc.errno in (errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)):
+            return 507, "disk_full", "The settings volume is full. Free space and retry."
+        if isinstance(exc, PermissionError) or exc.errno in (errno.EACCES, errno.EPERM, errno.EROFS):
+            return 403, "permission_denied", "Check access to the LUT settings folder, then retry."
+        return 500, "io_error", "The LUT settings folder could not be accessed. Check the volume and retry."
+    if isinstance(exc, (ValueError, TypeError, RecursionError)):
+        return 400, "invalid_lut", "Invalid LUT data. Check each channel's limits, gamma and colour."
+    return 500, "internal_error", "Unexpected LUT settings error. Export the LUTs before reopening."
+
+
+def _mac_data_generation(path: Path):
+    """Read the opaque data-fork generation, independent of metadata-only changes."""
+    if sys.platform != "darwin":
+        return None
+    try:
+        import objc
+        from Foundation import NSNull, NSURL, NSURLGenerationIdentifierKey
+
+        # NSURL caches resource values. Use a new URL for each observation.
+        with objc.autorelease_pool():
+            url = NSURL.fileURLWithPath_(str(path))
+            ok, value, _ = url.getResourceValue_forKey_error_(None, NSURLGenerationIdentifierKey, None)
+            if ok and value is not None and not isinstance(value, NSNull):
+                return value
+    except Exception:
+        # Headless Python may lack PyObjC. Unsupported volumes cannot safely
+        # relax ctime: the sampled fingerprint can miss an interior rewrite.
+        pass
+    return None
 
 
 def settings_root() -> Path:
@@ -175,6 +224,7 @@ class LutSettingsStore:
                 raise ValueError("Original source is unavailable")
             self.source = Path(source_path).expanduser().resolve(strict=True)
             before = _stat_signature(self.source)
+            self._data_generation = _mac_data_generation(self.source)
             fingerprint = quick_fingerprint(self.source)
             self._source_stat = _stat_signature(self.source)
             if self._source_stat != before:
@@ -185,9 +235,9 @@ class LutSettingsStore:
             self.shared_path = settings_root() / (key + ".json")
             self.path = (Path(window_session.root) / "lut-settings" / (key + ".json")
                          if self.agent else self.shared_path)
-        except (OSError, ValueError, TypeError, KeyError, IndexError) as exc:
+        except (OSError, ValueError, TypeError, KeyError, IndexError):
             self.identity = None
-            self._warning = "LUT settings unavailable: " + str(exc)
+            self._warning = "LUT settings unavailable. Check the original image and its channel metadata."
 
     def refresh_attrs(self, attrs: dict) -> None:
         with self._lock:
@@ -195,17 +245,31 @@ class LutSettingsStore:
                 return
             try:
                 self.identity["context"] = _context(attrs)
-            except (OSError, ValueError, TypeError, KeyError, IndexError) as exc:
+            except (OSError, ValueError, TypeError, KeyError, IndexError):
                 self.identity = None
-                self._warning = "LUT settings unavailable: " + str(exc)
+                self._warning = "LUT settings unavailable. Check the updated channel metadata."
 
     def _require_current(self) -> None:
-        try:
-            current = self.identity is not None and _stat_signature(self.source) == self._source_stat
-        except (OSError, ValueError):
-            current = False
-        if not current:
-            raise LutSettingsUnavailable("Original source is missing or changed; LUT settings were not saved")
+        if self.identity is not None:
+            try:
+                current = _stat_signature(self.source)
+                if current == self._source_stat:
+                    return
+                # Finder and macOS can change extended attributes after open.
+                # Never rebind to a different inode, size or mtime. Compare
+                # generations only for this inode, then close the stat race.
+                if sys.platform == "darwin" and current[:4] == self._source_stat[:4]:
+                    generation = _mac_data_generation(self.source)
+                    if generation is None or self._data_generation is None:
+                        raise LutMetadataUnverified("Cannot verify source data after a metadata change")
+                    if generation == self._data_generation and _stat_signature(self.source) == current:
+                        self._source_stat = current
+                        return
+            except LutMetadataUnverified:
+                raise
+            except (OSError, ValueError):
+                pass
+        raise LutSettingsUnavailable("Original source is missing or changed; LUT settings were not saved")
 
     def _validate(self, payload) -> dict:
         context = self.identity["context"]
@@ -228,9 +292,9 @@ class LutSettingsStore:
             return self._validate(record.get("settings")), None
         except FileNotFoundError:
             return None, None
-        except (OSError, ValueError, TypeError, KeyError, UnicodeError, RecursionError) as exc:
+        except (ValueError, TypeError, KeyError, UnicodeError, RecursionError):
             # Never delete, rewrite or migrate an unreadable/mismatched record.
-            return None, "Saved LUT settings were not restored: " + str(exc)
+            return None, "Saved LUT settings were not restored. The record is invalid or does not match this image."
 
     def _write(self, settings, *, only_if_missing=False) -> None:
         record = {"format": RECORD_FORMAT, "identity": self.identity, "settings": settings}
@@ -238,7 +302,7 @@ class LutSettingsStore:
             raise ValueError("LUT settings record is too large")
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         lock = SessionFileLock(self.path.with_suffix(".lock"))
-        lock.acquire(timeout=10)
+        lock.acquire(timeout=LOCK_TIMEOUT)
         try:
             self._require_current()
             if only_if_missing and self.path.exists():
@@ -275,14 +339,19 @@ class LutSettingsStore:
                     result["warning"] = warning or self._warning
                 return result
             except (OSError, ValueError) as exc:
+                _, code, message = failure_details(exc)
                 return {"ok": True, "available": False, "settings": None,
-                        "warning": self._warning or str(exc)}
+                        "code": code, "warning": self._warning or message}
 
     def write(self, payload) -> dict:
-        with self._lock:
+        if not self._lock.acquire(timeout=LOCK_TIMEOUT):
+            raise TimeoutError("LUT store is busy")
+        try:
             self._require_current()
             settings = self._validate(payload)
             self._snapshot()
             self._write(settings)
             self._warning = None
             return {"ok": True}
+        finally:
+            self._lock.release()

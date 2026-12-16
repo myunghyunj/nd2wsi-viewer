@@ -209,6 +209,20 @@ def until_the_update_lets_go(p):
     until(lambda: not p.update._running and not p.close._ownership().held_by_other(p.close))
 
 
+def test_lut_retry_cannot_take_ownership_from_sparkle(pair):
+    p = pair
+    p.shell.reply = {"ok": False, "error": "LUT unavailable", "lutRecovery": True}
+    assert p.ui.call(p.close.on_closing) is False
+    until(lambda: not p.close._running)
+    p.shell.reply = {"ok": True, "panes": 9}
+    start_update_waiting_for_an_export(p)
+    assert not p.close.retry_window_close("c" * 32)
+    assert len(p.shell.prepares) == 2 and p.shell.frozen
+    assert p.shell.prepares[0].startswith("manual-close-")
+    assert not p.shell.prepares[1].startswith("manual-close-")
+    assert p.shell.cancels == [(p.shell.prepares[0], True)]
+
+
 def test_close_while_an_update_is_prepared_is_vetoed_and_the_panes_stay_frozen(pair):
     p = pair
     start_update_waiting_for_an_export(p)

@@ -26,6 +26,7 @@ let busyTimer = null;
 let toastTimer = null;
 let quitPreparation = null;
 let quitPreparationRequestId = "";
+let lutRecovery = null;
 const quitPreparedPanes = new Map(); // sid -> most recent full preparation id
 // An update stopped this window's server after its panes saved. Nothing
 // edited from then on could be saved, so the panes stay frozen for good.
@@ -535,6 +536,7 @@ function selectTabByIndex(index) {
   return true;
 }
 window.addEventListener("keydown", (event) => {
+  if ($("lut-recovery")?.open) return;
   if ($("shading-confirm")?.open) return;
   if ($("initial-shading-prompt")?.open) return;
   const index = ShortcutRouter ? ShortcutRouter.tabIndexForEvent(event) : null;
@@ -725,6 +727,7 @@ function broadcastTabShortcutState() {
 }
 
 function focusActivePane(deferred = false) {
+  if (document.getElementById?.("lut-recovery")?.open) return false;
   if (typeof document.hasFocus === "function" && !document.hasFocus()) return false;
   const frame = frames.get(active);
   if (!frame || !readyFrames.has(active) || pairPicker.open || quitPreparation || document?.getElementById?.("initial-shading-prompt")?.open) return false;
@@ -1162,7 +1165,8 @@ function publishNativeGestureScopes() {
     ...scope,
     exclude: [...scope.exclude, ...shellBlockers],
   }));
-  if (document.documentElement.classList.contains("preparing-update") || $("shading-confirm")?.open || $("initial-shading-prompt")?.open) scopes = [];
+  if (document.documentElement.classList.contains("preparing-update") || $("lut-recovery")?.open ||
+      $("shading-confirm")?.open || $("initial-shading-prompt")?.open) scopes = [];
   const revision = ++nativeGestureScopeRevision;
   Promise.resolve(api.set_native_gesture_scopes({
     token: nativeGestureScopeToken,
@@ -1172,7 +1176,7 @@ function publishNativeGestureScopes() {
 }
 
 window.addEventListener("resize", scheduleNativeGestureScopes);
-const nativeGestureShellBlockers = ["compare-controls", "compare-divider", "compare-picker", "dropzone", "shading-progress", "shading-confirm", "initial-shading-prompt"]
+const nativeGestureShellBlockers = ["compare-controls", "compare-divider", "compare-picker", "dropzone", "shading-progress", "shading-confirm", "initial-shading-prompt", "lut-recovery"]
   .map((id) => $(id))
   .filter(Boolean);
 if (typeof MutationObserver === "function") {
@@ -1197,6 +1201,106 @@ function postToSlide(sid, message) {
   return true;
 }
 
+function closeLutRecovery() {
+  if (!lutRecovery) return;
+  clearTimeout(lutRecovery.timer);
+  lutRecovery = null;
+  const dialog = $("lut-recovery");
+  if (dialog.open) dialog.close();
+  dialog.oncancel = null;
+  // Release the snapshots held by the action handlers.
+  for (const button of dialog.querySelectorAll("button")) button.onclick = null;
+  $("lut-recovery-files").replaceChildren();
+}
+
+// Use a pane's normal download path so Agent sessions retain their export naming.
+function exportLutRecovery(recovery) {
+  if (lutRecovery !== recovery || recovery.nonce) return;
+  const status = $("lut-recovery-status");
+  const entries = [...recovery.failures.values()].filter(item => item.snapshot);
+  try {
+    if (!entries.length) throw Error();
+    const slides = entries.map(({ name, snapshot }) => ({ ...snapshot, name }));
+    const data = { format: "nd2wsi-lut-recovery/1", slides };
+    const blob = new Blob([JSON.stringify(data)], { type: "application/json" });
+    if (blob.size > 16 * 1024 * 1024) {
+      status.textContent = "Recovery file exceeds 16 MiB. Keep editing and save individual view bookmarks with LUTs.";
+      return;
+    }
+    frames.get(entries[0].sid).contentWindow.downloadJsonFile(data, "unsaved-luts.json", blob.type, blob);
+    status.textContent = "Verify the downloaded file before quitting. To restore, choose Annotations → View bookmarks → Recover LUTs…" +
+      (slides.some(slide => !slide.source) ? " Slides without a source ID are for manual reference only." : "");
+  } catch (_) {
+    status.textContent = "Could not start the export. Keep this window open and try again.";
+  }
+}
+
+// Native still checks every pane and active export. A late or unrelated
+// close cannot claim this one-shot confirmation.
+async function retryLutClose(recovery, discard) {
+  if (lutRecovery !== recovery || recovery.nonce || quitPreparationRequestId) return;
+  const nonce = crypto.randomUUID().replaceAll("-", "");
+  recovery.nonce = nonce;
+  recovery.discard = discard;
+  for (const button of $("lut-recovery").querySelectorAll("button")) button.disabled = true;
+  const status = $("lut-recovery-status");
+  status.textContent = "Checking all slides before closing…";
+  const failed = () => {
+    if (lutRecovery !== recovery || recovery.nonce !== nonce) return;
+    clearTimeout(recovery.timer);
+    recovery.nonce = null;
+    recovery.discard = false;
+    showLutRecovery(recovery);
+    status.textContent = "The window is busy. Try again when the current operation finishes.";
+  };
+  recovery.timer = setTimeout(failed, 8000);
+  try {
+    if (await window.pywebview.api.retry_window_close(nonce) !== true) failed();
+  } catch (_) { failed(); }
+}
+
+function showLutRecovery(recovery) {
+  const dialog = $("lut-recovery"), files = $("lut-recovery-files");
+  const keep = $("lut-recovery-keep"), retry = $("lut-recovery-retry");
+  const discard = $("lut-recovery-discard"), confirm = $("lut-recovery-confirm");
+  const download = $("lut-recovery-export"), status = $("lut-recovery-status");
+  const failures = [...recovery.failures.values()];
+  const onlyLuts = failures.every(item => item.isLut);
+  for (const button of dialog.querySelectorAll("button")) button.disabled = false;
+  files.replaceChildren();
+  for (const item of failures) {
+    const row = document.createElement("li"), name = document.createElement("strong");
+    name.textContent = item.name;
+    const missing = item.isLut && !item.snapshot ? " No valid LUT snapshot to export." : "";
+    row.append(name, item.error + missing);
+    files.append(row);
+  }
+  status.textContent = recovery.needsRefresh
+    ? "A slide changed during quit. Retry saves to refresh the full list before exporting or quitting without saving."
+    : onlyLuts ? "" : "Resolve the other save errors before quitting.";
+  download.hidden = recovery.needsRefresh;
+  download.disabled = !failures.some(item => item.snapshot);
+  download.onclick = () => exportLutRecovery(recovery);
+  keep.onclick = closeLutRecovery;
+  retry.hidden = false;
+  retry.onclick = () => retryLutClose(recovery, false);
+  discard.hidden = recovery.needsRefresh || !onlyLuts || failures.some(item => !item.authorization);
+  confirm.hidden = true;
+  discard.onclick = () => {
+    if (discard.hidden || recovery.nonce) return;
+    status.textContent = "The unsaved LUT changes listed above will be lost. Quit anyway?";
+    download.hidden = discard.hidden = retry.hidden = true;
+    confirm.hidden = false;
+    keep.focus({ preventScroll: true });
+  };
+  confirm.onclick = () => {
+    if (!confirm.hidden) retryLutClose(recovery, true);
+  };
+  dialog.oncancel = event => { event.preventDefault(); if (!recovery.nonce) closeLutRecovery(); };
+  if (!dialog.open) dialog.showModal();
+  keep.focus({ preventScroll: true });
+}
+
 function finishQuitPreparation(result) {
   const pending = quitPreparation;
   if (!pending) return;
@@ -1209,9 +1313,24 @@ function finishQuitPreparation(result) {
 // one of them refused.
 function settleQuitPreparation(pending) {
   if (pending !== quitPreparation || pending.seen.size !== pending.targets.size) return;
-  finishQuitPreparation(pending.errors.length
-    ? { ok: false, error: pending.errors.join("; ") }
-    : { ok: true, panes: pending.targets.size });
+  if (!pending.failures.size) return finishQuitPreparation({ ok: true, panes: pending.targets.size });
+  refuseQuitPreparation(pending);
+}
+
+function refuseQuitPreparation(pending) {
+  const errors = [...pending.failures.values()];
+  const failure = { ok: false, error: errors.map(item => `${item.name}: ${item.error}`).join("; ") };
+  if (pending.manualClose && errors.some(item => item.isLut)) {
+    // Keep display settings on this page. Native receives only the refusal.
+    // A pane that skipped a confirmed revision still owns unsaved settings
+    // if another pane refused to close. Require a fresh full flush before
+    // exporting or discarding so the next list cannot omit those revisions.
+    const needsRefresh = !!pending.discard && [...pending.discard.keys()].some(
+      sid => pending.targets.has(sid) && !pending.failures.has(sid));
+    lutRecovery = { requestId: pending.requestId, failures: pending.failures, needsRefresh };
+    failure.lutRecovery = true;
+  }
+  finishQuitPreparation(failure);
 }
 
 // refresh() removed a pane whose slide the server closed. It holds nothing
@@ -1222,6 +1341,7 @@ function forgetClosedPane(sid) {
   const pending = quitPreparation;
   if (!pending || !pending.targets.delete(sid)) return;
   pending.seen.delete(sid);
+  pending.failures.delete(sid);
   settleQuitPreparation(pending);
 }
 
@@ -1231,6 +1351,10 @@ window.nd2wsiPrepareForUpdate = (requestId) => {
   if (quitPreparation) {
     finishQuitPreparation({ ok: false, error: "update preparation restarted" });
   }
+  const manualClose = id.startsWith("manual-close-");
+  const discard = lutRecovery?.discard && lutRecovery.nonce &&
+    id.startsWith(`manual-close-${lutRecovery.nonce}-`) ? lutRecovery.failures : null;
+  closeLutRecovery();
   quitPreparationRequestId = id;
   document.documentElement.classList.add("preparing-update");
   scheduleNativeGestureScopes();
@@ -1245,13 +1369,24 @@ window.nd2wsiPrepareForUpdate = (requestId) => {
       requestId: id,
       targets,
       seen: new Set(),
-      errors: [],
+      failures: new Map(),
+      manualClose,
+      discard,
       resolve,
       timer: null,
     };
     pending.timer = setTimeout(() => {
       if (quitPreparation !== pending) return;
       const missing = [...targets].filter((sid) => !pending.seen.has(sid));
+      // A known save refusal must not turn into an unanswered request just
+      // because another pane stalled. Retain its snapshot, but never offer
+      // discard when even one pane has not confirmed the state of its edits.
+      if (pending.failures.size) {
+        for (const sid of missing) {
+          pending.failures.set(sid, { sid, name: slideName(sid), error: "Save confirmation timed out." });
+        }
+        return refuseQuitPreparation(pending);
+      }
       // A pane that never confirmed has not answered: native preparation
       // keeps it frozen between retries, and a repeated close may offer to
       // close without confirmed saves.
@@ -1268,6 +1403,8 @@ window.nd2wsiPrepareForUpdate = (requestId) => {
         nd2wsi: "prepare-quit",
         version: VIEWPORT_PROTOCOL_VERSION,
         requestId: id,
+        ...(manualClose ? { manualClose: true } : {}),
+        ...(discard?.has(sid) ? { discardLut: discard.get(sid).authorization } : {}),
       });
     }
   });
@@ -1283,6 +1420,7 @@ window.nd2wsiCancelUpdate = (requestId, afterTeardown = false) => {
   // asking the panes again.
   if (afterTeardown === true) quitTornDown = true;
   if (quitTornDown) {
+    closeLutRecovery();
     showError("Update stopped after saving annotations and releasing images. Reopen the slide or restart the app.");
     return true;
   }
@@ -1297,6 +1435,7 @@ window.nd2wsiCancelUpdate = (requestId, afterTeardown = false) => {
   quitPreparedPanes.clear();
   document.documentElement.classList.remove("preparing-update");
   scheduleNativeGestureScopes();
+  if (lutRecovery?.requestId === id) showLutRecovery(lutRecovery);
   return true;
 };
 
@@ -1522,6 +1661,7 @@ $("compare-mirror-policy").onchange = (event) => {
 };
 
 window.addEventListener("keydown", (event) => {
+  if ($("lut-recovery")?.open) return;
   if ($("shading-confirm")?.open) return;
   if ($("initial-shading-prompt")?.open) return;
   if (event.key === "Escape" && !$("dropzone")?.hidden) {
@@ -1653,8 +1793,15 @@ window.addEventListener("message", (event) => {
     if (event.data.sid !== senderSid || event.data.requestId !== pending.requestId) return;
     if (pending.seen.has(senderSid)) return;
     pending.seen.add(senderSid);
-    if (!event.data.ok) {
-      pending.errors.push(`${slideName(senderSid)}: ${event.data.error || "save failed"}`);
+    if (event.data.ok !== true) {
+      const { failureKind, error, revision, paneInstanceId, snapshot } = event.data;
+      const isLut = pending.manualClose && failureKind === "lut";
+      pending.failures.set(senderSid, {
+        sid: senderSid, name: slideName(senderSid), error: String(error || "Save failed").slice(0, 240),
+        isLut, snapshot: isLut && snapshot?.format === "nd2wsi-lut-settings/1" ? snapshot : null,
+        authorization: isLut && Number.isSafeInteger(revision) && revision > 0 &&
+          typeof paneInstanceId === "string" && paneInstanceId ? { revision, paneInstanceId } : null,
+      });
     }
     settleQuitPreparation(pending);
   } else if (kind === "native-gesture-scope") {

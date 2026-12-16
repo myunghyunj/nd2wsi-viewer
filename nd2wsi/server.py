@@ -816,12 +816,12 @@ def make_handler(
                 st, sub = self._resolve(path)
                 if sub == "/" and st is not None:
                     return self._static("index.html")
+                if sub == "/api/lut-settings":
+                    return self._lut_settings(st, path)
                 if st is None:
                     return self._error(404, f"no slide for {path}")
                 if sub == "/api/info":
                     return self._info(st)
-                if sub == "/api/lut-settings":
-                    return self._json(registry.lut_settings_for(st).read())
                 if sub == "/api/inspect":
                     return self._inspect(st)
                 if sub in ("/api/pixel", "/api/histogram"):
@@ -935,8 +935,8 @@ def make_handler(
                         return self._json(action())
                     except ValueError as e:
                         return self._error(409, str(e))
-                if st is not None and sub == "/api/lut-settings":
-                    return self._lut_settings_post(st)
+                if sub == "/api/lut-settings":
+                    return self._lut_settings(st, path)
                 if st is not None and sub == "/api/annotations":
                     return self._annotations_post(st, q)
                 if st is not None and sub == "/api/astromap":
@@ -1231,18 +1231,34 @@ def make_handler(
             return self._json({"ok": True, "slides": registry.listing()})
 
         # ---- per-slide endpoints -----------------------------------------
-        def _lut_settings_post(self, st: ViewerState):
-            from .lut_settings import MAX_BYTES, LutSettingsUnavailable
+        def _lut_settings(self, st: ViewerState | None, path: str):
+            from .lut_settings import MAX_BYTES, failure_details
 
-            try:
-                payload = self._body_json(limit=MAX_BYTES)
-                return self._json(registry.lut_settings_for(st).write(payload))
-            except LutSettingsUnavailable as exc:
-                return self._error(409, str(exc))
-            except (ValueError, TypeError, RecursionError) as exc:
-                return self._error(400, str(exc))
-            except OSError as exc:
-                return self._error(500, f"Could not save LUT settings: {exc}")
+            status = 200
+            error_number = None
+            if st is None:
+                status = 404
+                result = {"code": "source_changed", "error": "The slide is no longer open. Export its LUTs before reopening."}
+            else:
+                try:
+                    if self.command == "POST":
+                        payload = self._body_json(limit=MAX_BYTES)
+                        result = registry.lut_settings_for(st).write(payload)
+                    else:
+                        result = registry.lut_settings_for(st).read()
+                except Exception as exc:
+                    status, code, message = failure_details(exc)
+                    error_number = getattr(exc, "errno", None)
+                    result = {"code": code, "error": message}
+            if "code" in result:
+                # Never log the capability URL, source paths, LUTs or raw
+                # exceptions. This also records a GET with available=false.
+                match = SLIDE_RE.match(path)
+                sid = match.group(1) if match else "default"
+                log = getattr(sys.modules.get("nd2wsi.app"), "_dlog", None)
+                if log:
+                    log(f"LUT {self.command} sid={sid} status={status} code={result['code']} errno={error_number}")
+            return self._json(result, status)
 
         def _info_payload(self, st: ViewerState) -> dict[str, Any]:
             meta = st.attrs["nd2wsi"]
