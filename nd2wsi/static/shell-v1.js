@@ -1294,7 +1294,7 @@ function showLutRecovery(recovery) {
     keep.focus({ preventScroll: true });
   };
   confirm.onclick = () => {
-    if (!confirm.hidden) retryLutClose(recovery, true);
+    if (!confirm.hidden) return retryLutClose(recovery, true);
   };
   dialog.oncancel = event => { event.preventDefault(); if (!recovery.nonce) closeLutRecovery(); };
   if (!dialog.open) dialog.showModal();

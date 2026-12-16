@@ -3,9 +3,9 @@
 import json
 
 import pytest
-
 from node_host import run_node
-from test_update_cancel_js import SCRIPT as PREPARE_SCRIPT, STATIC
+from test_update_cancel_js import SCRIPT as PREPARE_SCRIPT
+from test_update_cancel_js import STATIC
 
 # Drive the production shell and its real message listener. Avoid opening a
 # native window or saving a real slide. The failed pane reply is supplied here

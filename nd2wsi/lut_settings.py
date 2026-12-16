@@ -70,7 +70,7 @@ def _mac_data_generation(path: Path):
         return None
     try:
         import objc
-        from Foundation import NSNull, NSURL, NSURLGenerationIdentifierKey
+        from Foundation import NSURL, NSNull, NSURLGenerationIdentifierKey
 
         # NSURL caches resource values. Use a new URL for each observation.
         with objc.autorelease_pool():
