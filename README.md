@@ -51,9 +51,9 @@ Try the public CC0 examples:
 
 - Set each channel's visibility, intensity range, gamma, and colour (click a colour swatch for presets or **Reset to metadata**; **Option / Alt-click** a channel toggle to solo it).
 - Drag the histogram controls (**Shift-drag** moves all channels together), enter exact values, or use **Auto** for contrast.
-- **Copy / Paste** transfers minimum, maximum and gamma between matching channel names.
+- **Copy / Paste** transfers minimum, maximum, gamma, custom colours, and channel visibility between matching channel names.
 - Press **`I`** for a live cursor readout of raw source pixel values, or **`⌘I`** (`Ctrl+I`) for **Slide Info** (calibration provenance, dimensions, and embedded SVS/SDPC label and macro photos).
-- Each file's last-used minimum, maximum, gamma and channel colours are restored automatically when you reopen it, including after restarting the app.
+- Each file's last-used channel visibility, minimum, maximum, gamma and custom channel colours are restored automatically when you reopen it, including after restarting the app or applying Shading Correction.
 
 **Auto-fit** fits the histogram axis to the signal; it does not change contrast.
 These display controls leave source pixels unchanged.

@@ -33,6 +33,8 @@ const state = {
   shadingCommandSeq: -1,
   lutAutoRange: false, // ND2 opens fitted; axis navigation never changes contrast
   lutAutoPending: [], // one initial adjustment; manual edits always take priority
+  fittingInitialLut: false, // true only during automatic first-open histogram fit
+  syncChannelSwitches: null, // syncs channel switch buttons after programmatic changes
   roi: null, // {x, y, w, h} in level-0 pixels
   roiSite: null, // plate site that owns the ROI; null for WSI or no ROI
   roiOverlayEl: null, // projected SVG polygon in raw image coordinates
@@ -648,8 +650,18 @@ async function refreshShadingPyramid(generation, captured) {
   // Preserve effective LUT values and existing channel object references
   // (held by LUT widgets and swatch buttons) even if a channel uses defaults.
   const prevChannels = info.channels;
+  const discrete = /^(?:u?int\d+|bool|[<>=|]?[iu]\d+)$/.test(String(next.dtype || info.dtype || "").trim());
   prevChannels.forEach((channel, index) => {
-    if (!state.luts[index]) state.luts[index] = window.Nd2LutTransfer.currentLut(channel, null);
+    const updated = next.channels?.[index];
+    if (!state.luts[index]) {
+      const candidate = window.Nd2LutTransfer.currentLut(channel, null);
+      if (discrete && candidate.hi - candidate.lo < 1 && updated?.window &&
+          (candidate.lo !== updated.window.start || candidate.hi !== updated.window.end)) {
+        state.luts[index] = null;
+      } else {
+        state.luts[index] = candidate;
+      }
+    }
   });
   const nextChannels = next.channels;
   Object.assign(info, next);
@@ -664,6 +676,7 @@ async function refreshShadingPyramid(generation, captured) {
     Object.assign(channel, updated);
     if (prevMeta) channel.metadataColor = prevMeta;
     if (prevColor) channel.color = prevColor;
+    state.lutWidgets?.[index]?.setDefaultWindow?.(updated.window);
   });
   state.lutAutoPending.fill(false);
   frameRequests?.pixels.invalidate(true);
@@ -744,19 +757,27 @@ async function initializeDisplayLuts() {
     info: state.info,
     readLuts: () => {
       const channels = state.info?.channels;
-      if (!Array.isArray(channels) || state.info?.rgb) return state.luts;
-      const customColors = channels.map((ch) => {
+      if (!Array.isArray(channels)) return state.luts;
+      const activeChannels = Array.isArray(state.soloPrevChannels) && state.soloPrevChannels.length
+        ? state.soloPrevChannels : state.channels;
+      const visibleSet = Array.isArray(activeChannels) ? new Set(activeChannels) : null;
+      const customColors = state.info?.rgb ? channels.map(() => "") : channels.map((ch) => {
         const cur = typeof ch?.color === "string" ? ch.color.replace(/^#/, "").toUpperCase() : "";
         const meta = typeof ch?.metadataColor === "string"
           ? ch.metadataColor.replace(/^#/, "").toUpperCase() : cur;
         return /^[0-9A-F]{6}$/.test(cur) && /^[0-9A-F]{6}$/.test(meta) && cur !== meta ? cur : "";
       });
-      if (!customColors.some(Boolean)) return state.luts;
+      const hasHidden = visibleSet !== null && channels.some((_, i) => !visibleSet.has(i));
+      if (!customColors.some(Boolean) && !hasHidden) return state.luts;
       return channels.map((ch, i) => {
         const base = state.luts[i];
-        if (!customColors[i]) return base;
+        const hidden = visibleSet !== null && !visibleSet.has(i);
+        if (!customColors[i] && !hidden) return base;
         const lut = window.Nd2LutTransfer.currentLut(ch, base);
-        return { ...lut, color: customColors[i] };
+        const entry = { ...lut };
+        if (customColors[i]) entry.color = customColors[i];
+        if (hidden) entry.visible = false;
+        return entry;
       });
     },
     fetch: (...args) => fetch(...args),
@@ -765,17 +786,33 @@ async function initializeDisplayLuts() {
   });
   const saved = await state.lutPersistence.load();
   if (saved) {
-    if (Array.isArray(saved) && saved.some((entry) => entry && typeof entry.color === "string")) {
-      state.luts = saved.map((entry, i) => {
-        if (entry && typeof entry.color === "string" && entry.color) {
-          if (state.info?.channels?.[i]) {
+    if (Array.isArray(saved)) {
+      const hasVisibility = saved.some((entry) => entry && entry.visible === false);
+      if (Array.isArray(state.channels) || hasVisibility) {
+        const restoredChannels = [];
+        saved.forEach((entry, i) => {
+          if (!entry || entry.visible !== false) restoredChannels.push(i);
+        });
+        if (restoredChannels.length) {
+          state.channels = restoredChannels;
+          state.soloPrevChannels = null;
+        }
+      }
+      if (saved.some((entry) => entry && (typeof entry.color === "string" || Object.hasOwn(entry, "visible")))) {
+        state.luts = saved.map((entry, i) => {
+          if (!entry) return entry;
+          if (!state.info?.rgb && typeof entry.color === "string" && entry.color && state.info?.channels?.[i]) {
             state.info.channels[i].color = entry.color.replace(/^#/, "").toUpperCase();
           }
-          const { color, ...rest } = entry;
-          return rest;
-        }
-        return entry;
-      });
+          if (typeof entry.color === "string" || Object.hasOwn(entry, "visible")) {
+            const { color: _color, visible: _visible, ...rest } = entry;
+            return rest;
+          }
+          return entry;
+        });
+      } else {
+        state.luts = saved;
+      }
     } else {
       state.luts = saved;
     }
@@ -789,7 +826,8 @@ async function initializeDisplayLuts() {
       window.Nd2ViewState.applyDisplay(state, display);
       state.initialViewHandoff = display;
       state.lutHandoffOutsideSavedRange = !state.luts.every((lut, i) =>
-        window.Nd2LutTransfer.fitsChannel(state.info.channels[i], lut, state.info.dtype));
+        window.Nd2LutTransfer.fitsChannel(state.info.channels[i], lut, state.info.dtype)) ||
+        (Array.isArray(state.channels) && state.channels.length === 0);
       if (state.lutHandoffOutsideSavedRange) {
         showToast("This Metal LUT remains visible but is outside the standard viewer's saved range. Adjust the LUTs here to remember them.");
       } else state.lutPersistence.changed();
@@ -812,12 +850,18 @@ function initializeLutAuto() {
 }
 
 function acceptLutHistograms(channels) {
+  if (state.quitPreparing) return;
   channels.forEach((histogram, i) => {
     const widget = state.lutWidgets[i];
     if (!widget || !widget.setHistogram(histogram)) return;
     if (state.lutAutoPending[i]) {
       state.lutAutoPending[i] = false;
-      widget.auto();
+      state.fittingInitialLut = true;
+      try {
+        widget.auto();
+      } finally {
+        state.fittingInitialLut = false;
+      }
     }
   });
 }
@@ -1733,6 +1777,7 @@ function buildChannelPanel() {
       swBtn.setAttribute("aria-checked", String(lit));
     });
   };
+  state.syncChannelSwitches = syncChannelSwitches;
   info.channels.forEach((ch, i) => {
     if (!ch.metadataColor) ch.metadataColor = normalizeChannelHex(ch.color) || "FFFFFF";
     ch.color = normalizeChannelHex(ch.color) || ch.metadataColor;
@@ -1783,15 +1828,24 @@ function buildChannelPanel() {
     });
     const toggle = macSwitch(state.channels.includes(i), (next, ev) => {
       if (ev?.altKey && info.channels.length >= 2) {
-        if (state.channels.length === 1 && state.channels[0] === i) {
-          const prev = Array.isArray(state.soloPrevChannels) && state.soloPrevChannels.length > 1
-            ? state.soloPrevChannels.filter((c) => Number.isInteger(c) && c >= 0 && c < info.channels.length)
-            : info.channels.map((_, idx) => idx);
+        if (state.channels.length === 1 && state.channels[0] === i && Array.isArray(state.soloPrevChannels)) {
+          const prev = state.soloPrevChannels.filter((c) => Number.isInteger(c) && c >= 0 && c < info.channels.length);
           state.channels = prev.length ? [...new Set(prev)].sort((a, b) => a - b)
             : info.channels.map((_, idx) => idx);
           state.soloPrevChannels = null;
+        } else if (state.channels.length === 1 && state.channels[0] === i) {
+          state.channels = info.channels.map((_, idx) => idx);
+          state.soloPrevChannels = null;
+          if (state.lutHandoffOutsideSavedRange) {
+            state.lutHandoffOutsideSavedRange = !state.luts.every((value, index) =>
+              window.Nd2LutTransfer.fitsChannel(info.channels[index],
+                window.Nd2LutTransfer.currentLut(info.channels[index], value), info.dtype));
+          }
+          if (!state.lutHandoffOutsideSavedRange) state.lutPersistence?.changed?.();
         } else {
-          if (state.channels.length > 1) state.soloPrevChannels = [...state.channels];
+          if (!Array.isArray(state.soloPrevChannels) && state.channels.length >= 1) {
+            state.soloPrevChannels = [...state.channels];
+          }
           state.channels = [i];
         }
         syncChannelSwitches();
@@ -1805,6 +1859,12 @@ function buildChannelPanel() {
       if (!on.size) return false; // keep at least one channel lit
       state.channels = [...on].sort((a, b) => a - b);
       syncChannelSwitches();
+      if (state.lutHandoffOutsideSavedRange) {
+        state.lutHandoffOutsideSavedRange = !state.luts.every((value, index) =>
+          window.Nd2LutTransfer.fitsChannel(info.channels[index],
+            window.Nd2LutTransfer.currentLut(info.channels[index], value), info.dtype));
+      }
+      if (!state.lutHandoffOutsideSavedRange) state.lutPersistence?.changed?.();
       refreshTiles();
       if (state.roi && typeof scheduleScaleStrip === "function") scheduleScaleStrip();
       return "synced";
@@ -2000,7 +2060,12 @@ async function runLutClipboard(action) {
   if (action === "copy") button.lutCopyFeedback.reset();
   try {
     if (action === "copy") {
-      const text = transfer.encode(info.channels, state.luts, info.dtype);
+      const activeVis = Array.isArray(state.soloPrevChannels) && state.soloPrevChannels.length
+        ? state.soloPrevChannels : state.channels;
+      const text = transfer.encode(info.channels, state.luts, info.dtype, {
+        includeColor: !info.rgb,
+        visibleChannels: Array.isArray(activeVis) ? activeVis : undefined,
+      });
       if (nativePlatform) {
         if (typeof native?.write_lut_clipboard !== "function") throw new Error("Native LUT clipboard writing is unavailable");
         const result = await native.write_lut_clipboard(text);
@@ -2021,10 +2086,62 @@ async function runLutClipboard(action) {
         if (!navigator.clipboard?.readText) throw new Error("Clipboard reading is unavailable in this browser");
         text = await navigator.clipboard.readText();
       }
-      if (state.info !== info) return; // Do not apply a late read to a replaced slide.
+      if (state.info !== info || state.quitPreparing || state.sceneSwitching) return; // Do not apply a late read to a replaced slide.
       const plan = transfer.planPaste(text, info.channels, info.dtype);
-      plan.updates.forEach(({ index, lut }) => state.lutWidgets[index].setLut(lut));
-      if (plan.updates.length) applyLuts.flush();
+      let visibilityChanged = false;
+      if (Array.isArray(state.channels) && plan.updates.some((u) => typeof u.visible === "boolean")) {
+        const nextVisible = new Set(
+          Array.isArray(state.soloPrevChannels) && state.soloPrevChannels.length
+            ? state.soloPrevChannels : state.channels
+        );
+        plan.updates.forEach(({ index, visible }) => {
+          if (typeof visible === "boolean") {
+            if (visible) nextVisible.add(index);
+            else nextVisible.delete(index);
+          }
+        });
+        if (nextVisible.size > 0) {
+          const sorted = [...nextVisible].sort((a, b) => a - b);
+          visibilityChanged = sorted.length !== state.channels.length ||
+            sorted.some((val, idx) => val !== state.channels[idx]) ||
+            Array.isArray(state.soloPrevChannels);
+          state.soloPrevChannels = null;
+          state.channels = sorted;
+          state.syncChannelSwitches?.();
+        }
+      }
+      let colorChanged = false;
+      plan.updates.forEach(({ index, lut, color }) => {
+        state.lutWidgets[index].setLut(lut);
+        if (!info.rgb && typeof color === "string" && color) {
+          const ch = info.channels[index];
+          if (ch) {
+            if (typeof setChannelColor === "function") {
+              const prev = typeof normalizeChannelHex === "function" ? normalizeChannelHex(ch.color) : ch.color;
+              setChannelColor(index, color, null, { throttle: true });
+              if (ch.color !== prev) colorChanged = true;
+            } else {
+              const hex = color.replace(/^#/, "").toUpperCase();
+              if (!ch.metadataColor && typeof ch.color === "string") {
+                ch.metadataColor = ch.color.replace(/^#/, "").toUpperCase();
+              }
+              if (ch.color !== hex) {
+                ch.color = hex;
+                colorChanged = true;
+              }
+            }
+          }
+        }
+      });
+      if (plan.updates.length) {
+        if ((visibilityChanged || colorChanged) && !state.lutHandoffOutsideSavedRange) {
+          state.lutPersistence?.changed?.();
+        }
+        applyLuts.flush();
+        if ((visibilityChanged || colorChanged) && state.roi && typeof scheduleScaleStrip === "function") {
+          scheduleScaleStrip();
+        }
+      }
       showToast(plan.updates.length
         ? `Pasted ${plan.updates.length} channel LUT${plan.updates.length === 1 ? "" : "s"}${plan.skipped ? ` · ${plan.skipped} skipped` : ""}`
         : "No compatible, uniquely named channels to paste");
@@ -2172,9 +2289,12 @@ function buildLutRow(i, ch, winLabel) {
       if (state.lutHandoffOutsideSavedRange) {
         state.lutHandoffOutsideSavedRange = !state.luts.every((value, index) =>
           window.Nd2LutTransfer.fitsChannel(state.info.channels[index],
-            window.Nd2LutTransfer.currentLut(state.info.channels[index], value), state.info.dtype));
+            window.Nd2LutTransfer.currentLut(state.info.channels[index], value), state.info.dtype)) ||
+          (Array.isArray(state.channels) && state.channels.length === 0);
       }
-      if (!state.lutHandoffOutsideSavedRange) state.lutPersistence?.changed();
+      if (!state.lutHandoffOutsideSavedRange) {
+        state.lutPersistence?.changed?.({ initialAuto: Boolean(state.fittingInitialLut) });
+      }
       applyLuts(); // shared cadence: one tile reload even for shift-drags
     },
     onFlush: () => applyLuts.flush(),

@@ -29,7 +29,7 @@ MAX_CHANNELS = 512
 _INTEGER = re.compile(r"^(?:u?int\d+|bool|[<>=|]?[iu]\d+)$")
 _HEX_COLOR = re.compile(r"^[0-9A-Fa-f]{6}$")
 _REQUIRED_LUT_KEYS = frozenset({"lo", "hi", "gamma"})
-_ALLOWED_LUT_KEYS = frozenset({"lo", "hi", "gamma", "color"})
+_ALLOWED_LUT_KEYS = frozenset({"lo", "hi", "gamma", "color", "visible"})
 
 
 class LutSettingsUnavailable(ValueError):
@@ -92,10 +92,20 @@ def validate_settings(payload, channels, dtype) -> dict:
             if not isinstance(raw_color, str) or not _HEX_COLOR.fullmatch(raw_color):
                 raise ValueError("LUT channel color must be a 6-digit hex string without '#'")
             clean_color = raw_color.upper()
+        if "visible" in lut:
+            if type(lut["visible"]) is not bool:
+                raise ValueError("LUT channel visibility must be a boolean")
+            visible = lut["visible"]
+        else:
+            visible = True
         entry = {"lo": lo, "hi": hi, "gamma": gamma}
         if clean_color is not None:
             entry["color"] = clean_color
+        if not visible:
+            entry["visible"] = False
         clean.append(entry)
+    if not any(item.get("visible", True) for item in clean):
+        raise ValueError("At least one channel must remain visible")
     result = {"format": FORMAT, "luts": clean}
     if len(_json_bytes(result)) > MAX_BYTES:
         raise ValueError("LUT settings are too large")
@@ -140,6 +150,52 @@ def _stat_signature(path: Path) -> tuple:
     return signature
 
 
+def _mac_data_generation(path: Path) -> str | None:
+    if sys.platform != "darwin":
+        return None
+    try:
+        import objc
+        from Foundation import NSURL, NSURLGenerationIdentifierKey
+
+        with objc.autorelease_pool():
+            url = NSURL.fileURLWithPath_isDirectory_(os.fsdecode(path), False)
+            ok, value, _ = url.getResourceValue_forKey_error_(None, NSURLGenerationIdentifierKey, None)
+            if not ok or value is None:
+                return None
+            desc = value.description()
+            return str(desc) if desc else None
+    except Exception:
+        return None
+
+
+def _strip_channel_windows(context: dict) -> dict:
+    return {
+        **context,
+        "channels": [
+            {"label": ch.get("label")}
+            for ch in context.get("channels", [])
+            if isinstance(ch, dict)
+        ],
+    }
+
+
+def _identity_matches(saved_identity, current_identity) -> bool:
+    if not isinstance(saved_identity, dict) or not isinstance(current_identity, dict):
+        return False
+    if set(saved_identity) != {"path", "source", "context"}:
+        return False
+    if (saved_identity.get("path") != current_identity.get("path")
+            or saved_identity.get("source") != current_identity.get("source")):
+        return False
+    saved_ctx = saved_identity.get("context")
+    curr_ctx = current_identity.get("context")
+    if not isinstance(saved_ctx, dict) or not isinstance(curr_ctx, dict):
+        return False
+    if set(saved_ctx) != set(curr_ctx):
+        return False
+    return _strip_channel_windows(saved_ctx) == _strip_channel_windows(curr_ctx)
+
+
 def _context(attrs: dict) -> dict:
     meta = attrs["nd2wsi"]
     level = meta["levels"][0]
@@ -175,9 +231,11 @@ class LutSettingsStore:
                 raise ValueError("Original source is unavailable")
             self.source = Path(source_path).expanduser().resolve(strict=True)
             before = _stat_signature(self.source)
+            before_gen = _mac_data_generation(self.source)
             fingerprint = quick_fingerprint(self.source)
             self._source_stat = _stat_signature(self.source)
-            if self._source_stat != before:
+            self._mac_gen = _mac_data_generation(self.source)
+            if self._source_stat != before or self._mac_gen != before_gen:
                 raise ValueError("Original source changed while reading its identity")
             self.identity = {"path": str(self.source), "source": fingerprint, "context": context}
             key = hashlib.sha256(_json_bytes({"path": str(self.source),
@@ -201,7 +259,17 @@ class LutSettingsStore:
 
     def _require_current(self) -> None:
         try:
-            current = self.identity is not None and _stat_signature(self.source) == self._source_stat
+            current = False
+            if self.identity is not None:
+                stat_now = _stat_signature(self.source)
+                if stat_now == self._source_stat:
+                    current = True
+                elif (sys.platform == "darwin"
+                      and getattr(self, "_mac_gen", None) is not None
+                      and stat_now[:4] == self._source_stat[:4]
+                      and _mac_data_generation(self.source) == self._mac_gen):
+                    self._source_stat = stat_now
+                    current = True
         except (OSError, ValueError):
             current = False
         if not current:
@@ -223,9 +291,33 @@ class LutSettingsStore:
                 raise ValueError("Saved LUT settings are too large")
             record = json.loads(raw)
             if (not isinstance(record, dict) or record.get("format") != RECORD_FORMAT
-                    or record.get("identity") != self.identity):
+                    or not _identity_matches(record.get("identity"), self.identity)):
                 raise ValueError("Saved LUT settings do not match this source and channel metadata")
-            return self._validate(record.get("settings")), None
+            raw_settings = record.get("settings")
+            saved_channels = (record.get("identity") or {}).get("context", {}).get("channels", [])
+            curr_channels = self.identity["context"]["channels"]
+            discrete = bool(_INTEGER.fullmatch(str(self.identity["context"]["dtype"]).strip()))
+            if (discrete and isinstance(raw_settings, dict)
+                    and isinstance(raw_settings.get("luts"), list)
+                    and len(raw_settings["luts"]) == len(saved_channels) == len(curr_channels)):
+                adjusted_luts = []
+                changed_any = False
+                for lut, saved_ch, curr_ch in zip(raw_settings["luts"], saved_channels, curr_channels):
+                    saved_win = saved_ch.get("window") if isinstance(saved_ch, dict) else None
+                    curr_win = curr_ch.get("window") if isinstance(curr_ch, dict) else None
+                    if (isinstance(lut, dict) and isinstance(saved_win, dict) and isinstance(curr_win, dict)
+                            and _finite_number(lut.get("lo")) and _finite_number(lut.get("hi"))
+                            and lut.get("hi") - lut.get("lo") < 1 and lut.get("gamma") == 1
+                            and lut.get("lo") == saved_win.get("start")
+                            and lut.get("hi") == saved_win.get("end")
+                            and (curr_win.get("start") != saved_win.get("start")
+                                 or curr_win.get("end") != saved_win.get("end"))):
+                        lut = {**lut, "lo": curr_win["start"], "hi": curr_win["end"]}
+                        changed_any = True
+                    adjusted_luts.append(lut)
+                if changed_any:
+                    raw_settings = {**raw_settings, "luts": adjusted_luts}
+            return self._validate(raw_settings), None
         except FileNotFoundError:
             return None, None
         except (OSError, ValueError, TypeError, KeyError, UnicodeError, RecursionError) as exc:

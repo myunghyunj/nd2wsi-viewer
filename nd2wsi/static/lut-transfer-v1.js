@@ -12,6 +12,11 @@
   const record = value => value !== null && typeof value === "object" && !Array.isArray(value);
   const labelOf = channel => typeof channel?.label === "string" ? channel.label.trim() : "";
   const dtypeOf = dtype => typeof dtype === "string" ? dtype.trim() : "";
+  const normalizeColor = raw => {
+    if (typeof raw !== "string") return "";
+    const clean = raw.trim().replace(/^#/, "").toUpperCase();
+    return /^[0-9A-F]{6}$/.test(clean) ? clean : "";
+  };
 
   function currentLut(channel, lut) {
     const value = lut ?? { lo: channel?.window?.start, hi: channel?.window?.end, gamma: 1 };
@@ -51,16 +56,25 @@
       throw new Error("LUT clipboard data is too large (maximum 128 KiB).");
   }
 
-  function encode(channels, luts, dtype) {
+  function encode(channels, luts, dtype, options = {}) {
     if (!Array.isArray(channels) || channels.length > MAX_CHANNELS)
       throw new Error("LUT clipboard requires at most 512 channels.");
     if (!Array.isArray(luts)) throw new Error("LUT values must be a channel array.");
     if (dtype != null && typeof dtype !== "string") throw new Error("Invalid LUT pixel type.");
+    const includeColor = record(options) && options.includeColor === true;
+    const visibleSet = record(options) && Array.isArray(options.visibleChannels)
+      ? new Set(options.visibleChannels) : null;
     const payload = { format: FORMAT, dtype: dtypeOf(dtype) || null,
       channels: channels.map((channel, index) => {
         const lut = currentLut(channel, luts[index]);
         if (!validateLut(lut)) throw new Error("Channel " + (index + 1) + " has invalid LUT values.");
-        return { label: labelOf(channel), ...lut };
+        const entry = { label: labelOf(channel), ...lut };
+        if (includeColor) {
+          const hex = normalizeColor(channel?.color);
+          if (hex) entry.color = hex;
+        }
+        if (visibleSet) entry.visible = visibleSet.has(index);
+        return entry;
       }) };
     const text = JSON.stringify(payload);
     checkSize(text);
@@ -106,7 +120,17 @@
       if (!label || sourceCounts.get(label) !== 1 || !targetIndices.has(label)) return;
       const index = targetIndices.get(label);
       if (!fitsChannel(targetChannels[index], channel, destinationDtype)) return;
-      updates.push({ index, lut: currentLut(null, channel) });
+      const update = { index, lut: currentLut(null, channel) };
+      if (Object.hasOwn(channel, "color") && channel.color !== null && channel.color !== undefined) {
+        const hex = normalizeColor(channel.color);
+        if (!hex) return;
+        update.color = hex;
+      }
+      if (Object.hasOwn(channel, "visible") && channel.visible !== null && channel.visible !== undefined) {
+        if (typeof channel.visible !== "boolean") return;
+        update.visible = channel.visible;
+      }
+      updates.push(update);
     });
     return { updates, skipped: payload.channels.length - updates.length };
   }

@@ -430,6 +430,19 @@
         autoWindow = null;
         updateAxis();
       },
+      setDefaultWindow(nextWindow) {
+        if (!nextWindow || !Number.isFinite(nextWindow.start) || !Number.isFinite(nextWindow.end) ||
+            !(nextWindow.end > nextWindow.start)) return false;
+        def.lo = nextWindow.start;
+        def.hi = nextWindow.end;
+        if (!fullHistogram) {
+          rangeMin = Number.isFinite(nextWindow.min) ? nextWindow.min : def.lo;
+          rangeMax = Number.isFinite(nextWindow.max) ? nextWindow.max : def.hi;
+          if (!(rangeMax > rangeMin)) rangeMax = Math.max(def.hi, rangeMin + minWindow(rangeMin, def.hi));
+          updateAxis();
+        }
+        return true;
+      },
       reset() {
         setLut({ ...def });
       },

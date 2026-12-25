@@ -502,3 +502,44 @@ def test_toolbar_html_has_short_auto_fit_label_and_named_controls_in_order():
     license_text = (STATIC / "icons" / provenance["license_file"]).read_text(encoding="utf-8")
     assert "MIT License" in license_text and "Copyright (c) 2020 Microsoft Corporation" in license_text
     assert "lut-clipboard.png" not in css and "lut-paintbrush.png" not in css
+
+
+def test_copy_and_paste_transfer_color_and_visibility_and_keep_at_least_one_channel_visible():
+    out = run("""
+installNative('cocoa');
+state.info.rgb=false;
+state.info.channels[0].color='FF00FF';state.info.channels[0].metadataColor='FF0000';
+state.info.channels[1].color='0000FF';state.info.channels[1].metadataColor='0000FF';
+state.info.channels[2].color='FFFFFF';state.info.channels[2].metadataColor='00FF00';
+state.channels=[0,1];
+let synced=0,persisted=0;
+state.syncChannelSwitches=()=>synced++;
+state.lutPersistence={changed:()=>persisted++};
+await nodes['lut-copy'].onclick();
+const copied=JSON.parse(writes[0].text);
+state.channels=[0,1,2];
+state.info.channels[0].color='FF0000';
+state.info.channels[2].color='00FF00';
+clipboardText=writes[0].text;
+await nodes['lut-paste'].onclick();
+const afterPaste={channels:[...state.channels],colors:state.info.channels.map(c=>c.color),synced,persisted};
+clipboardText=payload([
+  {...entry('CY5',20,200,1),visible:false},
+  {...entry('DAPI',0,0.75,1),visible:false},
+  {...entry('FITC',20,190,1),visible:false},
+]);
+await nodes['lut-paste'].onclick();
+return {copied,afterPaste,afterAllHiddenAttempt:[...state.channels]};
+""")
+    assert out["copied"]["channels"] == [
+        {"label": "CY5", "lo": 127.25, "hi": 4363.75, "gamma": 0.37, "color": "FF00FF", "visible": True},
+        {"label": "DAPI", "lo": 0, "hi": 0.75, "gamma": 1, "color": "0000FF", "visible": True},
+        {"label": "FITC", "lo": 20, "hi": 190, "gamma": 1.5, "color": "FFFFFF", "visible": False},
+    ]
+    assert out["afterPaste"] == {
+        "channels": [0, 1],
+        "colors": ["FF00FF", "0000FF", "FFFFFF"],
+        "synced": 1,
+        "persisted": 1,
+    }
+    assert out["afterAllHiddenAttempt"] == [0, 1]
