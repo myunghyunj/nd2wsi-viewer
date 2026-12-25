@@ -79,12 +79,13 @@
         if (!(allowDefaults && value == null)) {
           const validKeys = record(value) &&
             ["lo", "hi", "gamma"].every(key => Object.hasOwn(value, key)) &&
-            (supportsColor
-              ? Object.keys(value).every(key =>
-                  key === "lo" || key === "hi" || key === "gamma" || key === "color")
-              : Object.keys(value).length === 3);
+            Object.keys(value).every(key =>
+              key === "lo" || key === "hi" || key === "gamma" ||
+              key === "visible" || (supportsColor && key === "color"));
           if (!validKeys)
             throw new Error("LUT settings must contain only minimum, maximum and gamma.");
+          if (Object.hasOwn(value, "visible") && typeof value.visible !== "boolean")
+            throw new Error("LUT channel visibility must be a boolean.");
         }
         const lut = transfer.currentLut(channel, value);
         if (!transfer.fitsChannel(channel, lut, info.dtype))
@@ -97,8 +98,11 @@
             ? metaRaw.replace(/^#/, "").toUpperCase() : "";
           if (hex && hex !== metaHex) lut.color = hex;
         }
+        if (record(value) && value.visible === false) lut.visible = false;
         result.push(lut);
       }
+      if (!result.some(entry => entry.visible !== false))
+        throw new Error("At least one channel must remain visible.");
       return result;
     }
 
@@ -177,8 +181,9 @@
       return loading.then(value => value && copy(value));
     }
 
-    function changed() {
+    function changed({ initialAuto = false } = {}) {
       if (disposed || status === "unavailable") return;
+      if (initialAuto && revision === 0) return;
       let body;
       try {
         body = encode(checkedLuts(readLuts(), true));

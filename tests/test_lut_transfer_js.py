@@ -177,3 +177,40 @@ return [errorOf(()=>encode([channel('DAPI')],[{lo:NaN,hi:20,gamma:1}],'uint16'))
     assert "invalid LUT" in out[0]
     assert "array" in out[1]
     assert "512" in out[2]
+
+
+def test_color_and_visibility_round_trip_across_reordered_channels_and_reject_bad_types():
+    out = run("""
+const source=[
+  {...channel('CY3',0,65535),color:'#ff00ff'},
+  {...channel('FITC',0,65535),color:'00FF00'},
+  {...channel('BF',0,65535),color:'FFFFFF'},
+];
+const luts=[{lo:120,hi:1800,gamma:0.8},{lo:90,hi:1400,gamma:1.1},{lo:934,hi:7304,gamma:1}];
+const text=encode(source,luts,'uint16',{includeColor:true,visibleChannels:[0,1]});
+const target=[channel('FITC',0,65535),channel('CY3',0,65535),channel('BF',0,65535)];
+const plan=planPaste(text,target,'uint16');
+const bad=planPaste(payload([
+  {...entry('FITC',10,100,1),color:'nothex'},
+  {...entry('CY3',10,100,1),visible:'no'},
+  {...entry('BF',10,100,1),color:'00ffff',visible:false},
+]),target,'uint16');
+return {encoded:JSON.parse(text),plan,bad};
+""")
+    assert out["encoded"]["channels"] == [
+        {"label": "CY3", "lo": 120, "hi": 1800, "gamma": 0.8, "color": "FF00FF", "visible": True},
+        {"label": "FITC", "lo": 90, "hi": 1400, "gamma": 1.1, "color": "00FF00", "visible": True},
+        {"label": "BF", "lo": 934, "hi": 7304, "gamma": 1, "color": "FFFFFF", "visible": False},
+    ]
+    assert out["plan"] == {
+        "updates": [
+            {"index": 1, "lut": {"lo": 120, "hi": 1800, "gamma": 0.8}, "color": "FF00FF", "visible": True},
+            {"index": 0, "lut": {"lo": 90, "hi": 1400, "gamma": 1.1}, "color": "00FF00", "visible": True},
+            {"index": 2, "lut": {"lo": 934, "hi": 7304, "gamma": 1}, "color": "FFFFFF", "visible": False},
+        ],
+        "skipped": 0,
+    }
+    assert out["bad"] == {
+        "updates": [{"index": 2, "lut": {"lo": 10, "hi": 100, "gamma": 1}, "color": "00FFFF", "visible": False}],
+        "skipped": 2,
+    }

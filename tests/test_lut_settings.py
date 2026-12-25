@@ -98,7 +98,7 @@ def test_same_basename_different_directories_and_selections_are_independent(sour
     assert b.read()["settings"] == settings(34)
 
 
-@pytest.mark.parametrize("change", ["dtype", "dimensions", "labels", "window", "order", "rgb"])
+@pytest.mark.parametrize("change", ["dtype", "dimensions", "labels", "order", "rgb"])
 def test_changed_channel_schema_never_restores_old_settings(source, change):
     _, _, original = registered_store(source)
     original.write(settings())
@@ -110,8 +110,6 @@ def test_changed_channel_schema_never_restores_old_settings(source, change):
         metadata["nd2wsi"]["levels"][0]["width"] += 1
     elif change == "labels":
         metadata["omero"]["channels"][0]["label"] = "FITC"
-    elif change == "window":
-        metadata["omero"]["channels"][0]["window"]["end"] = 4095
     elif change == "order":
         metadata["omero"]["channels"].reverse()
     else:
@@ -120,6 +118,33 @@ def test_changed_channel_schema_never_restores_old_settings(source, change):
     result = reopened.read()
     assert result["available"] is True and result["settings"] is None and result["warning"]
     assert original.path.read_bytes() == saved
+
+
+def test_shading_correction_window_drift_preserves_saved_luts_and_fractional_defaults(source):
+    metadata = attrs(source)
+    metadata["omero"]["channels"][1]["window"].update(start=0.25, end=0.75)
+    _, _, original = registered_store(source, metadata=metadata)
+    payload = {
+        "format": FORMAT,
+        "luts": [
+            {"lo": 110.5, "hi": 4200.0, "gamma": 0.65, "color": "00FF00", "visible": False},
+            {"lo": 0.25, "hi": 0.75, "gamma": 1},
+        ],
+    }
+    original.write(payload)
+    shaded = attrs(source)
+    shaded["omero"]["channels"][0]["window"].update(start=95, end=3800)
+    shaded["omero"]["channels"][1]["window"].update(start=0.125, end=0.625)
+    _, _, reopened = registered_store(source, metadata=shaded)
+    restored = reopened.read()
+    assert restored["available"] is True and "warning" not in restored
+    assert restored["settings"] == {
+        "format": FORMAT,
+        "luts": [
+            {"lo": 110.5, "hi": 4200.0, "gamma": 0.65, "color": "00FF00", "visible": False},
+            {"lo": 0.125, "hi": 0.625, "gamma": 1},
+        ],
+    }
 
 
 def test_replaced_source_rejects_live_save_and_fresh_open_ignores_old_preferences(source):
@@ -278,7 +303,7 @@ def test_invalid_shape_and_ranges_never_save(source, mutation):
     elif mutation == "null":
         attempted["luts"][0] = None
     elif mutation == "extra":
-        attempted["luts"][0]["visible"] = True
+        attempted["luts"][0]["unexpected"] = True
     elif mutation == "reverse":
         attempted["luts"][0]["hi"] = attempted["luts"][0]["lo"]
     elif mutation == "gamma_low":
@@ -468,3 +493,58 @@ def test_platform_storage_roots_are_independent_of_source_folder(tmp_path, monke
     base = {"darwin": tmp_path / "home" / "Library" / "Application Support",
             "win32": tmp_path / "windows-data", "linux": tmp_path / "linux-state"}[platform]
     assert lut_settings.settings_root() == base / "nd2wsi-viewer" / "lut-settings"
+
+
+def test_channel_visibility_persistence_and_all_hidden_rejection(source):
+    _, _, store = registered_store(source)
+    payload = settings()
+    payload["luts"][0]["visible"] = True
+    payload["luts"][1]["visible"] = False
+    assert store.write(payload) == {"ok": True}
+    restored = store.read()["settings"]
+    assert restored == {
+        "format": FORMAT,
+        "luts": [
+            {"lo": 10.25, "hi": 4123.75, "gamma": 0.37},
+            {"lo": 0, "hi": 65535, "gamma": 1, "visible": False},
+        ],
+    }
+    for bad_vis in (1, 0, "false", None, []):
+        invalid = settings()
+        invalid["luts"][0]["visible"] = bad_vis
+        with pytest.raises(ValueError, match="boolean"):
+            store.write(invalid)
+    all_hidden = settings()
+    all_hidden["luts"][0]["visible"] = False
+    all_hidden["luts"][1]["visible"] = False
+    with pytest.raises(ValueError, match="visible"):
+        store.write(all_hidden)
+
+
+def test_macos_metadata_ctime_touch_keeps_persistence_when_data_generation_matches(source, monkeypatch):
+    captured = source.stat()
+    ctime_offset = 0
+    gen = "apfs-gen-42"
+    real_stat = Path.stat
+
+    class FakeStat:
+        @property
+        def st_ctime_ns(self):
+            return captured.st_ctime_ns + ctime_offset
+
+        def __getattr__(self, name):
+            return getattr(captured, name)
+
+    fake = FakeStat()
+    monkeypatch.setattr(lut_settings.sys, "platform", "darwin")
+    monkeypatch.setattr(Path, "stat", lambda p, *a, **kw: fake if p == source else real_stat(p, *a, **kw))
+    monkeypatch.setattr(lut_settings, "_mac_data_generation", lambda p: gen)
+    _, _, store = registered_store(source)
+    store.write(settings(15))
+    ctime_offset = 500_000  # e.g. xattr / Finder quarantine metadata touch
+    assert store.write(settings(25)) == {"ok": True}
+    assert store.read()["settings"] == settings(25)
+    ctime_offset = 900_000
+    gen = "apfs-gen-43"  # actual data fork modification
+    with pytest.raises(LutSettingsUnavailable):
+        store.write(settings(35))

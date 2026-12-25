@@ -101,6 +101,8 @@ def _extract_links(md_path: Path) -> list[str]:
         "docs/release-notes-2.6.14.md",
         "docs/release-notes-2.6.15.md",
         "docs/release-notes-2.6.16.md",
+        "docs/release-notes-2.6.17.md",
+        "docs/release-notes-2.6.18.md",
     ],
 )
 def test_relative_links_and_anchors_resolve(doc_rel: str) -> None:
@@ -121,6 +123,8 @@ def test_relative_links_and_anchors_resolve(doc_rel: str) -> None:
         "docs/release-notes-2.6.14.md",
         "docs/release-notes-2.6.15.md",
         "docs/release-notes-2.6.16.md",
+        "docs/release-notes-2.6.17.md",
+        "docs/release-notes-2.6.18.md",
     )
 
     for raw in targets:
@@ -158,6 +162,8 @@ def test_relative_links_and_anchors_resolve(doc_rel: str) -> None:
         "docs/release-notes-2.6.14.md",
         "docs/release-notes-2.6.15.md",
         "docs/release-notes-2.6.16.md",
+        "docs/release-notes-2.6.17.md",
+        "docs/release-notes-2.6.18.md",
         "packaging/WINDOWS-README.txt",
         "THIRD_PARTY_NOTICES.md",
     ],

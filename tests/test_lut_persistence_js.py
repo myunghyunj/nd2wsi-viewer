@@ -392,3 +392,31 @@ const dirty=h.states();h.set(restored);h.controller.changed();await h.advance(25
 return {dirty,states:h.states(),posts:h.posts()};
 """)
     assert out["dirty"] == ["dirty"] and out["states"] == ["dirty", "idle"] and out["posts"] == []
+
+
+def test_visibility_persists_false_rejects_all_hidden_and_skips_initial_auto_at_revision_zero():
+    out = run("""
+const h=setup({info:{dtype:'uint16',channels:[channel(),channel()]},luts:[lut(10,100,1),{...lut(20,200,1),visible:false}]});
+await h.controller.load();
+h.controller.changed({initialAuto:true});
+const dirtyAfterInitialAuto=h.controller.isDirty();
+await h.advance(300);
+const postsAfterInitialAuto=h.posts().length;
+h.controller.changed();
+await h.controller.flush();
+const savedPosts=h.posts();
+h.set([{...lut(10,100,1),visible:false},{...lut(20,200,1),visible:false}]);
+h.controller.changed();
+const allHiddenFailure=await rejected(h.controller.flush());
+return {dirtyAfterInitialAuto,postsAfterInitialAuto,savedPosts,allHiddenFailure};
+""")
+    assert out["dirtyAfterInitialAuto"] is False
+    assert out["postsAfterInitialAuto"] == 0
+    assert out["savedPosts"] == [{
+        "format": "nd2wsi-lut-settings/1",
+        "luts": [
+            {"lo": 10, "hi": 100, "gamma": 1},
+            {"lo": 20, "hi": 200, "gamma": 1, "visible": False},
+        ],
+    }]
+    assert "visible" in out["allHiddenFailure"]

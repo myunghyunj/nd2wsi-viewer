@@ -44,3 +44,66 @@ context.initializeDisplayLuts().then(()=>{
 def test_persistence_dependency_is_loaded_before_the_viewer():
     html = (STATIC / "index.html").read_text(encoding="utf-8")
     assert html.index('lut-transfer-v1.js') < html.index('lut-persistence-v1.js') < html.index('static/app.js')
+
+
+def test_startup_restores_hidden_channels_and_custom_colors_and_readluts_serializes_them():
+    script = r"""
+const fs=require('fs'),vm=require('vm');
+const source=fs.readFileSync(process.argv[1]+'/app.js','utf8');
+const saved=[
+  {lo:100,hi:1500,gamma:0.8,color:'FF00FF'},
+  {lo:200,hi:3000,gamma:1.0},
+  {lo:900,hi:7300,gamma:1.0,visible:false},
+];
+let capturedReadLuts=null;
+const state={
+  info:{name:'scan.nd2',dtype:'uint16',rgb:false,channels:[
+    {label:'CY3',color:'FF0000',window:{start:0,end:65535}},
+    {label:'DAPI',color:'0000FF',window:{start:0,end:65535}},
+    {label:'BF',color:'FFFFFF',window:{start:0,end:65535}},
+  ]},
+  channels:[0,1,2],
+  soloPrevChannels:null,
+  luts:[null,null,null],
+};
+const controller={load:async()=>saved,changed:()=>{},dispose:()=>{}};
+const window={
+  Nd2LutPersistence:{createController:(opts)=>{capturedReadLuts=opts.readLuts;return controller;}},
+  Nd2LutTransfer:require(process.argv[1]+'/lut-transfer-v1.js'),
+  Nd2ViewState:{applyDisplay(){}},
+  parent:{},
+  addEventListener(){},
+};
+const context=vm.createContext({state,window,currentSlideSid:()=>'slide',showToast(){},fetch:async()=>({})});
+vm.runInContext(source.slice(source.indexOf('async function initializeDisplayLuts('),
+  source.indexOf('function acceptLutHistograms(')),context);
+context.initializeDisplayLuts().then(()=>{
+  const serialized=capturedReadLuts();
+  state.soloPrevChannels=[0,1];
+  state.channels=[1];
+  const whileSolo=capturedReadLuts();
+  process.stdout.write(JSON.stringify({
+    channels:state.channels,
+    colors:state.info.channels.map(c=>c.color),
+    metaColors:state.info.channels.map(c=>c.metadataColor),
+    luts:state.luts,
+    serialized,
+    whileSolo,
+  }));
+}).catch(error=>{console.error(error);process.exitCode=1;});
+"""
+    result = run_node(script, STATIC, check=True)
+    out = json.loads(result.stdout)
+    assert out["colors"] == ["FF00FF", "0000FF", "FFFFFF"]
+    assert out["metaColors"] == ["FF0000", "0000FF", "FFFFFF"]
+    assert out["luts"] == [
+        {"lo": 100, "hi": 1500, "gamma": 0.8},
+        {"lo": 200, "hi": 3000, "gamma": 1.0},
+        {"lo": 900, "hi": 7300, "gamma": 1.0},
+    ]
+    assert out["serialized"] == [
+        {"lo": 100, "hi": 1500, "gamma": 0.8, "color": "FF00FF"},
+        {"lo": 200, "hi": 3000, "gamma": 1.0},
+        {"lo": 900, "hi": 7300, "gamma": 1.0, "visible": False},
+    ]
+    assert out["whileSolo"] == out["serialized"]
