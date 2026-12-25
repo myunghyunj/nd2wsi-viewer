@@ -547,11 +547,6 @@ class Api:
 
         return launch_window(role, app_name=APP_NAME)
 
-    def retry_window_close(self, nonce: str) -> bool:
-        """Retry a refused manual close through this window's save guard."""
-        coordinator = getattr(self, "_close_coordinator", None)
-        return coordinator is not None and coordinator.retry_window_close(nonce)
-
     def open_translucent_viewer(self, sid: str, payload: dict) -> dict:
         """Open a display-only tracing window for this viewer's registered slide."""
         if sys.platform not in ("darwin", "win32"):

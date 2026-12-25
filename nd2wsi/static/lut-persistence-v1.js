@@ -9,47 +9,6 @@
   const FORMAT = "nd2wsi-lut-settings/1";
   const MAX_CHANNELS = 512;
   const record = value => value !== null && typeof value === "object" && !Array.isArray(value);
-  // Only known codes leave this module. In particular, never relay a server
-  // exception, filename, or a fetch error containing the local capability URL.
-  const explanations = {
-    source_changed: "The source is missing or changed. Export the LUTs before reopening the slide.",
-    source_metadata_changed: "The source metadata changed. Export the LUTs before reopening the slide.",
-    invalid_lut: "Check each channel's minimum, maximum and gamma.",
-    lock_timeout: "The settings file is busy. Retry in a moment.",
-    disk_full: "Free some disk space, then retry.",
-    permission_denied: "Check write access to the viewer's LUT settings folder, then retry.",
-    io_error: "The settings folder could not be accessed. Check the disk and retry.",
-    internal_error: "The viewer could not process the request. Retry or export the LUTs.",
-    unavailable: "Settings are unavailable for this source. Export the LUTs before reopening.",
-    transport_error: "The local viewer service is offline or unreachable. Retry or export the LUTs.",
-    timeout: "The viewer did not confirm the request in time. Retry or export the LUTs.",
-    invalid_response: "The viewer returned an invalid response. Retry or export the LUTs.",
-    http_error: "The viewer rejected the request. Retry or export the LUTs.",
-  };
-  const httpCodes = { 400: "invalid_lut", 403: "permission_denied", 409: "source_changed",
-    500: "internal_error", 503: "lock_timeout", 507: "disk_full" };
-  function requestError(method, code, status = null) {
-    const action = method === "POST" ? "save" : "read";
-    const label = status ? ` (HTTP ${status})` : "";
-    return Object.assign(new Error(`LUT ${action}${label}: ${explanations[code]}`), { code, status });
-  }
-
-  // Recovery files carry the same source fingerprint as view bookmarks. Never
-  // include the original path, session, endpoint, raw pixels or annotations.
-  function recoveryMetadata(info) {
-    const index = n => Number.isSafeInteger(n) && n >= 0;
-    const { width, height, dtype, seriesIndex = 0, source_identity: source } = info || {};
-    const selected = info?.selection || {};
-    const t = selected.t ?? 0, p = selected.p ?? seriesIndex, z = selected.z_resolved ?? selected.z ?? "mid";
-    if (![width, height, seriesIndex, t, p].every(index) || !width || !height ||
-        !(index(z) || z === "mid" || z === "max") ||
-        typeof dtype !== "string" || !/^[a-zA-Z0-9<>=|]{1,32}$/.test(dtype) ||
-        !Array.isArray(info.channels) || !info.channels.length || info.channels.length > MAX_CHANNELS) return null;
-    const labels = info.channels.map(ch => ch?.label);
-    if (!labels.every(s => typeof s === "string" && s.length <= 256 && !/[\x00-\x1f\x7f]/.test(s))) return null;
-    return { source: typeof source === "string" && /^[a-f0-9]{64}$/.test(source) ? source : null,
-      dimensions: [width, height], seriesIndex, selection: { t, p, z }, dtype, labels };
-  }
   // The Fetch spec lets a page keep at most 64 KiB of keepalive request bodies
   // in flight; a larger keepalive request rejects at once. The same limit as
   // annotation-store-v1.js, with headroom for both requests of one pagehide;
@@ -66,8 +25,6 @@
     let timer = null, loading = null, saving = null, loadError = null;
     let revision = 0, savedRevision = 0;
     let pendingBody = null, pendingError = null, lastSavedBody = null, lastWarning = null;
-    const identity = recoveryMetadata(info);
-    let autoRetryBlocked = false;
     const dirty = () => revision !== savedRevision;
     const copy = luts => luts.map(lut => ({ ...lut }));
 
@@ -153,45 +110,20 @@
 
     function schedule() {
       cancelTimer();
-      if (disposed || status === "unavailable" || !dirty() || pendingError || autoRetryBlocked) return;
+      if (disposed || status === "unavailable" || !dirty() || pendingError) return;
       timer = setTimer(() => {
         timer = null;
         flush().catch(() => {}); // flush reports the failure and retains dirty state.
       }, 250);
     }
 
-    async function request(init) {
-      const method = init.method || "GET";
-      const abort = typeof AbortController === "function" ? new AbortController() : null;
-      const send = async () => {
-        let response;
-        try {
-          response = await fetch(endpoint, abort ? { ...init, signal: abort.signal } : init);
-        } catch (_) {
-          throw requestError(method, "transport_error");
-        }
-        const http = Number.isInteger(response?.status) && response.status >= 100 && response.status <= 599
-          ? response.status : null;
-        let payload;
-        try { payload = await response.json(); } catch (_) { /* retain HTTP status even for HTML/empty responses */ }
-        if (response?.ok !== true || !record(payload) || payload.ok !== true) {
-          const code = typeof payload?.code === "string" && Object.hasOwn(explanations, payload.code)
-            ? payload.code : httpCodes[http] || (response?.ok ? "invalid_response" : "http_error");
-          throw requestError(method, code, http);
-        }
-        return payload;
-      };
-      // Leave time to answer the shell before its eight-second pane deadline.
-      // A timeout never acknowledges a write, even if its reply arrives later.
-      let deadline;
-      const timeout = new Promise((_, reject) => {
-        deadline = setTimer(() => {
-          reject(requestError(method, "timeout"));
-          abort?.abort();
-        }, 6000);
-      });
-      try { return await Promise.race([send(), timeout]); }
-      finally { clearTimer(deadline); }
+    async function responseJson(response) {
+      if (!response || response.ok !== true || typeof response.json !== "function")
+        throw new Error("The LUT settings request failed.");
+      const payload = await response.json();
+      if (!record(payload) || payload.ok !== true)
+        throw new Error("The LUT settings request was not accepted.");
+      return payload;
     }
 
     async function load() {
@@ -202,17 +134,11 @@
         // run finally; a later edit must be able to retry that failed read.
         await Promise.resolve();
         try {
-          const payload = await request({ cache: "no-store" });
+          const payload = await responseJson(await fetch(endpoint, { cache: "no-store" }));
           if (disposed) return null;
           if (payload.available === false) {
-            // A coded failure is recoverable. A legacy unsupported source
-            // without a store stays display-only, unless edits already exist.
-            const code = typeof payload.code === "string" && Object.hasOwn(explanations, payload.code)
-              ? payload.code : null;
-            if (dirty() || (code && info?.storage !== "overview-degraded" && info?.channels?.length)) {
-              throw requestError("GET", code || "unavailable");
-            }
             status = "unavailable";
+            savedRevision = revision;
             cancelTimer();
             if (typeof payload.warning === "string" && payload.warning) warn(payload.warning);
             emit("unavailable", typeof payload.warning === "string" && payload.warning
@@ -241,8 +167,7 @@
         } catch (error) {
           if (disposed) return null;
           status = "failed";
-          loadError = error.code ? error
-            : requestError("GET", "invalid_response");
+          loadError = new Error("Saved LUT settings could not be read. " + error.message);
           warn(loadError.message + " No saved values were applied; saving is blocked until reading succeeds.");
           return null;
         } finally {
@@ -252,11 +177,8 @@
       return loading.then(value => value && copy(value));
     }
 
-    function changed({ initialAuto = false } = {}) {
+    function changed() {
       if (disposed || status === "unavailable") return;
-      // Initial histogram fitting is a display fallback, not a user edit. If
-      // another channel was already edited, keep the full snapshot current.
-      if (initialAuto && revision === 0) return;
       let body;
       try {
         body = encode(checkedLuts(readLuts(), true));
@@ -279,7 +201,6 @@
       revision++;
       pendingBody = body;
       pendingError = null;
-      autoRetryBlocked = false;
       if (!saving && body === lastSavedBody) savedRevision = revision;
       schedule();
       emit(dirty() ? "dirty" : "idle");
@@ -301,28 +222,20 @@
             // pagehide: the browser keeps the request alive after the page is
             // gone, for a body within the keepalive budget
             if (keepalive && keepaliveFits(body)) init.keepalive = true;
-            try { await request(init); }
-            catch (error) {
-              // We may have lost the acknowledgement after the server wrote.
-              // Reverting to the previously saved values must then POST again.
-              if (["transport_error", "timeout", "invalid_response"].includes(error.code)) lastSavedBody = null;
-              throw error;
-            }
+            await responseJson(await fetch(endpoint, init));
             lastSavedBody = body;
             posted = true;
           }
           savedRevision = writingRevision;
           lastWarning = null;
-          autoRetryBlocked = false;
-          if (posted && !dirty()) emit("saved");
+          if (posted) emit("saved");
           // A completed older request never clears a newer dirty snapshot.
         }
         if (dirty()) throw new Error("LUT changes remain unsaved after the controller was disposed.");
         if (!posted) emit("idle"); // the pending edit matched the saved values
       } catch (error) {
         warn("LUT changes are not saved. " + error.message);
-        autoRetryBlocked = ["source_changed", "source_metadata_changed", "invalid_lut", "unavailable"].includes(error.code);
-        emit(error === pendingError || autoRetryBlocked ? "dirty" : "failed", error.message);
+        emit(error === pendingError ? "dirty" : "failed", error.message);
         throw error;
       }
     }
@@ -347,23 +260,7 @@
     // validation failure (pendingError) is not retried, only a new edit is.
     const isDirty = () => !disposed && status !== "unavailable" && dirty() && !pendingError;
 
-    function recovery() {
-      if (disposed || !dirty()) return null;
-      const snapshot = pendingBody && identity && !pendingError
-        ? { ...JSON.parse(JSON.stringify(identity)), ...JSON.parse(pendingBody) } : null;
-      return { revision, snapshot };
-    }
-
-    // This permits one close handshake to skip its POST. It never marks the
-    // edit saved or clears the body. A cancelled close can always retry.
-    function canSkipForClose(expectedRevision) {
-      if (disposed || saving || loading || !dirty() || revision !== expectedRevision) return false;
-      cancelTimer();
-      return true;
-    }
-
-    return { load, changed, flush, dispose, isDirty, status: () => status,
-      canRetry: () => !autoRetryBlocked, recovery, canSkipForClose };
+    return { load, changed, flush, dispose, isDirty, status: () => status };
   }
 
   return { createController, FORMAT, KEEPALIVE_BODY_LIMIT };

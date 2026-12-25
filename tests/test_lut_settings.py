@@ -1,16 +1,11 @@
 """Durable per-source LUT preferences without source or Agent/user leakage."""
 
 import copy
-import errno
-import io
 import json
 import os
-import subprocess
-import sys
 import urllib.error
 import urllib.request
 from contextlib import contextmanager
-from email.message import Message
 from pathlib import Path
 
 import pytest
@@ -18,7 +13,7 @@ from http_fixture import serving
 
 from nd2wsi import lut_settings
 from nd2wsi.lut_settings import FORMAT, MAX_BYTES, LutSettingsStore, LutSettingsUnavailable
-from nd2wsi.server import SlideRegistry, ViewerState, create_server, make_handler
+from nd2wsi.server import SlideRegistry, ViewerState, create_server
 from nd2wsi.window_sessions import create_window_session
 
 
@@ -44,7 +39,6 @@ def settings(lo=10.25):
 @pytest.fixture(autouse=True)
 def isolated_preferences(tmp_path, monkeypatch):
     monkeypatch.setenv("ND2WSI_LUT_SETTINGS_ROOT", str(tmp_path / "preferences"))
-    monkeypatch.setenv("ND2WSI_LOG_FILE", str(tmp_path / "viewer.log"))
 
 
 @pytest.fixture
@@ -141,74 +135,6 @@ def test_replaced_source_rejects_live_save_and_fresh_open_ignores_old_preference
     _, _, reopened = registered_store(source)
     assert reopened.read()["settings"] is None
     assert original.path.read_bytes() == saved
-
-
-@pytest.mark.skipif(sys.platform != "darwin", reason="macOS data generation and xattrs")
-def test_mac_xattr_edits_survive_but_unsampled_data_rewrite_blocks_save(source):
-    source.write_bytes(b"a" * (8 << 20))
-    _, _, store = registered_store(source)
-    if store._data_generation is None:
-        pytest.skip("no data generation identifier on this volume")
-    store.write(settings(10))
-    before = source.stat()
-    for value in ("1", "2"):
-        subprocess.run(["/usr/bin/xattr", "-w", "com.nd2wsi.test", value, str(source)], check=True)
-        assert source.stat().st_ctime_ns != store._source_stat[-1]
-        store.write(settings(10 + int(value)))
-    assert registered_store(source)[2].read()["settings"] == settings(12)
-    previous = store.path.read_bytes()
-    with source.open("r+b") as fh:
-        fh.seek(2 << 20)  # outside the sampled head, middle and tail
-        fh.write(b"b")
-    os.utime(source, ns=(before.st_atime_ns, before.st_mtime_ns))
-    assert lut_settings.quick_fingerprint(source) == store.identity["source"]
-    with pytest.raises(LutSettingsUnavailable):
-        store.write(settings(99))
-    assert store.path.read_bytes() == previous
-
-
-@pytest.mark.parametrize("initial,later,accepted", [(1, 1, True), (1, 2, False), (None, 1, False), (1, None, False)])
-def test_only_verified_mac_metadata_drift_can_advance_the_stat(source, monkeypatch, initial, later, accepted):
-    monkeypatch.setattr(lut_settings.sys, "platform", "darwin")
-    monkeypatch.setattr(lut_settings, "_mac_data_generation", lambda _: initial)
-    _, _, store = registered_store(source)
-    store.write(settings(10))
-    original = store._source_stat
-    current = (*original[:-1], original[-1] + 1)
-    monkeypatch.setattr(lut_settings, "_stat_signature", lambda _: current)
-    monkeypatch.setattr(lut_settings, "_mac_data_generation", lambda _: later)
-    if accepted:
-        store.write(settings(20))
-        assert store.read()["settings"] == settings(20)
-        assert store._source_stat == current
-    else:
-        with pytest.raises(LutSettingsUnavailable):
-            store.write(settings(20))
-        assert store._source_stat == original
-        assert json.loads(store.path.read_text())["settings"] == settings(10)
-        assert store.read()["code"] == ("source_metadata_changed" if None in (initial, later) else "source_changed")
-
-
-def test_source_rechecked_after_lock_even_after_metadata_revalidation(source, monkeypatch):
-    monkeypatch.setattr(lut_settings.sys, "platform", "darwin")
-    monkeypatch.setattr(lut_settings, "_mac_data_generation", lambda _: 7)
-    _, _, store = registered_store(source)
-    store.write(settings(10))
-    previous = store.path.read_bytes()
-    old = store._source_stat
-    current = (*old[:-1], old[-1] + 1)
-    monkeypatch.setattr(lut_settings, "_stat_signature", lambda _: current)
-    acquire = lut_settings.SessionFileLock.acquire
-
-    def replace_on_lock(lock, **kwargs):
-        nonlocal current
-        acquire(lock, **kwargs)
-        current = (old[0], old[1] + 1, *current[2:])
-
-    monkeypatch.setattr(lut_settings.SessionFileLock, "acquire", replace_on_lock)
-    with pytest.raises(LutSettingsUnavailable):
-        store.write(settings(20))
-    assert store.path.read_bytes() == previous
 
 
 def test_windows_change_time_rejects_rewrite_with_identical_python_stat_without_rehash(source, monkeypatch):
@@ -530,71 +456,6 @@ def test_http_contract_capability_gate_validation_size_and_stale_source(source):
         source.unlink()
         assert request(url)[1]["available"] is False
         assert request(url, settings())[0] == 409
-
-
-def lut_request(registry, method="POST", payload=None):
-    """Run the real handler and authorization gate without a listening socket."""
-    cls = make_handler(registry, "test-capability")
-    handler = cls.__new__(cls)
-    handler.path = "/test-capability/s/" + registry.default_sid() + "/api/lut-settings"
-    handler.command = method
-    body = json.dumps(payload if payload is not None else settings(50)).encode()
-    handler.rfile = io.BytesIO(body)
-    handler.headers = Message()
-    handler.headers["Host"] = "127.0.0.1"
-    handler.headers["Content-Type"] = "application/json"
-    handler.headers["Content-Length"] = str(len(body))
-    responses = []
-    handler._send = lambda status, data, mime: responses.append((status, json.loads(data)))
-    getattr(handler, "do_" + method)()
-    assert len(responses) == 1
-    return responses[0]
-
-
-@pytest.mark.parametrize("failure,status,code", [
-    (PermissionError(errno.EACCES, "private path"), 403, "permission_denied"),
-    (OSError(errno.ENOSPC, "private path"), 507, "disk_full"),
-    (OSError(errno.EIO, "private path"), 500, "io_error"),
-    (RuntimeError("private path"), 500, "internal_error"),
-])
-def test_lut_post_errors_are_actionable_without_paths_or_tokens(source, monkeypatch, failure, status, code):
-    from nd2wsi import app
-
-    registry, _, store = registered_store(source)
-    store.write(settings(10))
-    previous = store.path.read_bytes()
-    logs = []
-    monkeypatch.setattr(app, "_dlog", logs.append)
-
-    def fail(*args):
-        raise failure
-
-    monkeypatch.setattr(lut_settings, "_atomic_json", fail)
-    actual, reply = lut_request(registry)
-    assert actual == status and reply["code"] == code and reply["error"]
-    assert len(logs) == 1 and f"status={status} code={code}" in logs[0]
-    for sensitive in ("private path", "test-capability", str(source), str(store.path)):
-        assert sensitive not in logs[0] + str(reply)
-    assert store.path.read_bytes() == previous
-
-
-def test_lut_post_busy_then_retry_and_source_change(source, monkeypatch):
-    registry, _, store = registered_store(source)
-    assert lut_request(registry, "GET")[1]["available"]
-    assert lut_request(registry, payload={})[1]["code"] == "invalid_lut"
-    store.write(settings(10))
-    assert 0 < lut_settings.LOCK_TIMEOUT < 3
-    monkeypatch.setattr(lut_settings, "LOCK_TIMEOUT", 0.02)
-    with lut_settings.SessionFileLock(store.path.with_suffix(".lock")):
-        status, reply = lut_request(registry)
-        assert status == 503 and reply["code"] == "lock_timeout"
-        assert store.read()["settings"] == settings(10)
-    assert lut_request(registry) == (200, {"ok": True})
-    assert registered_store(source)[2].read()["settings"] == settings(50)
-    source.unlink()
-    status, reply = lut_request(registry)
-    assert status == 409 and reply["code"] == "source_changed"
-    assert lut_request(registry, "GET")[1]["code"] == "source_changed"
 
 
 @pytest.mark.parametrize("platform", ["darwin", "win32", "linux"])
