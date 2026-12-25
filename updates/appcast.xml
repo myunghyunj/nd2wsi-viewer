@@ -4,6 +4,22 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <channel>
         <title>nd2wsi-viewer</title>
         <item>
+            <title>2.6.18</title>
+            <pubDate>Fri, 25 Dec 2026 16:03:22 GMT</pubDate>
+            <sparkle:version>2.6.18</sparkle:version>
+            <sparkle:shortVersionString>2.6.18</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description><![CDATA[<h2>Saved channel setups and LUT clipboard</h2>
+<ul>
+<li>Channel on/off visibility is saved per file alongside contrast, gamma, and custom colours, and restored before tiles load on reopen.</li>
+<li>Brand-new files open fresh with automatic contrast without auto-saving unedited defaults; saved channel setups persist across 2D Shading Correction and macOS metadata updates.</li>
+<li>Copy LUT and Paste LUT transfer custom channel colours and visibility across uniquely matched channel names.</li>
+</ul>
+<p><a href="https://github.com/myunghyunj/nd2wsi-viewer/blob/v2.6.18/docs/release-notes-2.6.18.md">Full release notes</a></p>]]></description>
+            <enclosure url="https://github.com/myunghyunj/nd2wsi-viewer/releases/download/v2.6.18/nd2wsi-viewer-2.6.18-macos-arm64.dmg" length="136654768" type="application/octet-stream" sparkle:edSignature="cA2xxrLyhZqKkFbbCs46Aa4/3fEK0qRdOApk4X7JwCw2zPNkij15Qadzo8ez5B3jes6uSRVPxCZcr+TONtjhCw=="></enclosure>
+        </item>
+        <item>
             <title>2.6.17</title>
             <pubDate>Fri, 11 Dec 2026 22:15:47 GMT</pubDate>
             <sparkle:version>2.6.17</sparkle:version>
@@ -802,6 +818,6 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
         </item>
     </channel>
 </rss><!-- sparkle-signatures:
-edSignature: HffYAjr2EwJO3mxg0lfrRnPaVGyHtoo+08Apj+DuDSZJkqr1fHVePQ5JLqeG651jDTKA/7jTIFjX2bU1q0QWAA==
-length: 84530
+edSignature: 3ohVuFeOaZptd+p5Z3nq+ePAxQ6PQWVfu+ZCasCwj75vb1P7/LJ82teWvWYBLMdjiul8WksYVR56Ax6/feC5Dg==
+length: 85935
 -->
