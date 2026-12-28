@@ -17,7 +17,7 @@ dependencies = [
   "scipy>=1.11",
   "dask[array]>=2023.5",
   "zarr>=3.0",
-  "numcodecs>=0.12",
+  "numcodecs==0.16.6",
   "pillow>=10",
   "tifffile>=2023.7",
   "reportlab>=4.4",
