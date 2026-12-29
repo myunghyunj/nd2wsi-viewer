@@ -6,9 +6,12 @@ base="$(cd "$(dirname "$0")" && pwd -P)"
 fail() { printf '\n%s\n' "$*" >&2; exit 1; }
 pin="$base/candidate.txt"
 [[ -r "$pin" ]] || fail 'The beta kit is incomplete. Extract the full beta kit and try again.'
-IFS=' ' read -r version source_sha run_id digest byte_count < "$pin"
-release_pattern='^[0-9]+(\.[0-9]+)+(_SLACS-module(\.[1-9][0-9]*)?)?$'
-[[ "$version" =~ $release_pattern && "$source_sha" =~ ^[a-f0-9]{40}$ && "$run_id" =~ ^[0-9]+$ && "$digest" =~ ^[a-f0-9]{64}$ && "$byte_count" =~ ^[1-9][0-9]*$ ]] || fail 'The candidate manifest is incomplete.'
+{
+    IFS=' ' read -r version source_sha run_id digest byte_count || fail 'Invalid candidate manifest.'
+    if IFS= read -r extra || [[ -n "$extra" ]]; then fail 'Invalid candidate manifest.'; fi
+} < "$pin"
+release_pattern='^[0-9]+(\.[0-9]+)+(_SLACS-module(\.([2-9]|[1-9][0-9]+))?)?$'
+[[ "$version" =~ $release_pattern && "$source_sha" =~ ^[a-f0-9]{40}$ && "$run_id" =~ ^[0-9]+$ && "$digest" =~ ^[a-f0-9]{64}$ && "$byte_count" =~ ^[1-9][0-9]*$ ]] || fail 'Invalid candidate manifest.'
 package_version="${version%%_*}"
 if [[ "$version" == "$package_version" ]]; then
     edition=official

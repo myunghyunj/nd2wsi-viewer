@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import plistlib
+import runpy
 import shlex
 import shutil
 import stat
@@ -955,7 +956,11 @@ def test_macos_release_workflow_build_info_signing_status_reporting(tmp_path: Pa
     # 1. Default ad-hoc mode
     res_adhoc = run_proof({"MACOS_SIGNING_MODE": "ad-hoc"})
     assert res_adhoc.returncode == 0, res_adhoc.stderr
-    assert json.loads((output / "build-info.json").read_text(encoding="utf-8"))["signing"] == "ad-hoc"
+    proof = json.loads((output / "build-info.json").read_text(encoding="utf-8"))
+    assert proof["signing"] == "ad-hoc"
+    # Pass the actual workflow output to the beta packager to catch schema drift.
+    verify = runpy.run_path(str(ROOT / "qa/package_mac_beta.py"))["verified_release_version"]
+    assert verify(proof, {"version": version}, root=tmp_path) == version
 
     # 2. developer-id mode requires dmg-signing.log and non-ad-hoc identity
     (evidence / "dmg-signing.log").write_text("signed dmg\n", encoding="utf-8")
