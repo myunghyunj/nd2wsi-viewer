@@ -30,8 +30,16 @@ def write_release_plist(tmp_path, builder, version, *, slacs_revision=None):
     if slacs_revision is not None:
         edition = tmp_path / "nd2wsi/edition.py"
         edition.parent.mkdir()
-        edition.write_text((ROOT / "nd2wsi/edition.py").read_text().replace(
-            "REVISION = 1", f"REVISION = {slacs_revision}"))
+        # main intentionally has no lab module. Exercise the same metadata contract
+        # on both branches without depending on the current lab revision.
+        edition.write_text(
+            'NAME = "SLACS-module"\n'
+            'UPDATES_OFF = True\n'
+            f'REVISION = {slacs_revision}\n'
+            'def release_version(version):\n'
+            '    return f"{version}_{NAME}" + ("" if REVISION == 1 else f".{REVISION}")\n',
+            encoding="utf-8",
+        )
     completed = subprocess.run([sys.executable, "-", str(target), str(project),
                                 str(ROOT / "packaging/macos_bundle_identity.py")],
                                input=script, text=True, capture_output=True, timeout=30)
@@ -140,7 +148,49 @@ def test_mac_beta_matches_the_release_to_the_bundle_and_the_gui_to_the_package(
         ("package_version", "2.6.3"),
         ("edition", "official" if revision else "SLACS-module"),
         ("bundle_id", "com.nd2wsi.viewer" if revision else "com.nd2wsi.viewer.slacs"),
+        ("bundle_name", "wrong-app"),
         ("executable", "wrong-app"),
     ):
         with pytest.raises(ValueError, match="Candidate"):
             verified_release_version({**proof, key: wrong}, gui, root=tmp_path)
+
+
+def run_beta_launcher(tmp_path, manifest):
+    launcher = tmp_path / "Launch.command"
+    launcher.write_bytes((ROOT / "qa/launch_mac_beta.command").read_bytes())
+    (tmp_path / "candidate.txt").write_bytes(manifest.encode("ascii"))
+    return subprocess.run(
+        ["/bin/bash", str(launcher), "--verify-only"],
+        capture_output=True, text=True, timeout=10,
+    )
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Finder launcher needs Bash")
+@pytest.mark.parametrize("version", [
+    "2.6.18", "2.6.18_SLACS-module", "2.6.18_SLACS-module.2", "2.6.18_SLACS-module.10",
+])
+def test_beta_launcher_accepts_canonical_manifest_before_checking_media(tmp_path, version):
+    # A deliberately wrong digest exercises the real parser without mounting a DMG.
+    fixtures = tmp_path / "Fixtures"
+    fixtures.mkdir()
+    for name in ("example_cell.nd2", "two-scenes.ome.tif", "x-only.ome.tif"):
+        (fixtures / name).touch()
+    (tmp_path / "fixtures.sha256").write_bytes(b"unused\n")
+    (tmp_path / "nd2wsi-viewer.dmg").write_bytes(b"test")
+    result = run_beta_launcher(tmp_path, f"{version} {'a' * 40} 123 {'b' * 64} 4\n")
+    assert result.returncode == 1
+    assert "Disk image digest differs" in result.stderr
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Finder launcher needs Bash")
+@pytest.mark.parametrize("field,bad", [
+    (0, "2..18"), (0, "2.6.18_other"), (0, "2.6.18_SLACS-module.0"),
+    (0, "2.6.18_SLACS-module.1"), (0, "2.6.18_SLACS-module.02"),
+    (1, "a" * 39), (2, "abc"), (3, "g" * 64), (4, "0"), (4, "1 extra"), (4, "1\nextra"),
+])
+def test_beta_launcher_rejects_invalid_manifest_before_checking_media(tmp_path, field, bad):
+    parts = ["2.6.18", "a" * 40, "123", "b" * 64, "1"]
+    parts[field] = bad
+    result = run_beta_launcher(tmp_path, " ".join(parts) + "\n")
+    assert result.returncode == 1
+    assert "Invalid candidate manifest" in result.stderr

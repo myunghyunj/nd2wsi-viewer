@@ -352,7 +352,9 @@ def test_workflow_forces_bundled_mode_only_on_the_packaged_steps():
         assert flag in fetch["run"]
     restore = _step(build, "Restore the pinned WebView2 Fixed Version cab")
     save = _step(build, "Save the pinned WebView2 Fixed Version cab")
-    assert restore["uses"] == "actions/cache/restore@v4" and save["uses"] == "actions/cache/save@v4"
+    cache_revision = "55cc8345863c7cc4c66a329aec7e433d2d1c52a9"  # actions/cache v6.1.0
+    assert restore["uses"] == f"actions/cache/restore@{cache_revision}"
+    assert save["uses"] == f"actions/cache/save@{cache_revision}"
     assert restore["with"]["key"] == save["with"]["key"] == (
         "webview2-fixed-${{ hashFiles('packaging/webview2-fixed-runtime.json') }}")
     assert save["if"] == "steps.webview2-cab.outputs.cache-hit != 'true'"
