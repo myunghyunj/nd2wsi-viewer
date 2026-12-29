@@ -10,12 +10,20 @@ permissions:
 
 jobs:
   audit:
+    name: Audit ${{ matrix.branch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        branch: [main, slacs-module]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: refs/heads/${{ matrix.branch }}
           persist-credentials: false
+      - name: Record audited commit
+        run: git rev-parse HEAD
       - uses: astral-sh/setup-uv@v5
         with:
           version: '0.12.10'
