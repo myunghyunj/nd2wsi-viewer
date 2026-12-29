@@ -13,6 +13,31 @@ For this project, a requested fix is complete only after the validated change is
 
 No private research data or sample paths belong in public release assets or notes. Signed updates are not the same as Developer ID notarization; disclose the actual signing status.
 
+## Publish the standard macOS Sparkle update
+
+After verifying the standard GitHub Release and marking it **Latest**, run this on the original signing Mac, in a logged-in desktop session.
+
+```bash
+~/bin/nd2wsi-sparkle --publish
+```
+
+For one-time setup, use Python 3.9 or later and GitHub CLI authenticated to github.com with Actions read and Contents write access. From the repository root, install the standalone command and run its read-only check.
+
+```bash
+mkdir -p "$HOME/bin" &&
+  install -m 700 scripts/publish_sparkle.py "$HOME/bin/nd2wsi-sparkle" &&
+  "$HOME/bin/nd2wsi-sparkle"
+```
+
+The installed copy works from any directory. Reinstall it when the publisher or pinned Sparkle tools change. Keychain may prompt for access. The helper checks the existing public key for account `com.nd2wsi.viewer` against the viewer's pinned key. Set `SPARKLE_KEY_ACCOUNT` only if the same key is stored under another account. It never creates or exports a private key.
+
+- Omit `--publish` to verify without signing or writing to GitHub. Add `--version 2.6.20` to require that specific version to be Latest.
+- Publish while the tested `macos-arm64-release` Actions artifact is available (currently 30 days). The helper verifies the stable tag, official build manifest, successful Mac build and native GUI jobs, CI archive, public DMG and checksum. It rejects SLACS, prereleases, downgrades and mismatched builds.
+- The helper signs the DMG and feed, verifies both signatures, and commits only `updates/appcast.xml` on `main`. It includes up to five bullets under **Changes** in the GitHub release notes and links to the release. It preserves prior items and stops if the feed changed during signing.
+- After the commit, it verifies GitHub's copy and waits for the public feed. Exit code 2 with a pending public feed means GitHub already has the signed update. Run the read-only check again after a few minutes. If interrupted during publication, check first. Repeating the command for an already published version verifies the existing signatures without another commit.
+
+The command leaves the GitHub Release, installed viewer, Windows and SLACS packages unchanged. Complete the installed-app checks separately.
+
 ## macOS code signing, notarization, and Gatekeeper verification
 
 For a local Mac beta, download `macos-beta-kit` and `macos-arm64-release` from the same successful PR CI run. Extract the outer archives and the kit's `nd2wsi-macos-beta-kit.zip`, then open `Launch.command` on an Apple silicon Mac. It matches the DMG to the exact tested commit and opens the bundled sample in a fresh Agent session. Follow the kit's `README.txt` for the expected field of view and measurement values. Record the commit in the local beta report.
