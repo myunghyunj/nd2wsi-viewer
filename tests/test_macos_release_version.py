@@ -1,6 +1,7 @@
 """Exercise the actual plist writers without building or installing an app."""
 
 import plistlib
+import runpy
 import subprocess
 import sys
 import tomllib
@@ -107,3 +108,39 @@ def test_invalid_slacs_revision_leaves_bundle_metadata_unchanged(tmp_path):
     completed, target, original = write_release_plist(tmp_path, "build_mac_app.sh", "2.6.4", slacs_revision=0)
     assert completed.returncode != 0 and "revision must be a positive integer" in completed.stderr
     assert target.read_bytes() == original
+
+
+@pytest.mark.parametrize("revision,release", [
+    (None, "2.6.4"), (1, "2.6.4_SLACS-module"), (2, "2.6.4_SLACS-module.2"),
+])
+def test_mac_beta_matches_the_release_to_the_bundle_and_the_gui_to_the_package(
+    tmp_path, revision, release
+):
+    verified_release_version = runpy.run_path(str(ROOT / "qa/package_mac_beta.py"))["verified_release_version"]
+    completed, target, _ = write_release_plist(
+        tmp_path, "build_mac_app.sh", "2.6.4", slacs_revision=revision
+    )
+    assert completed.returncode == 0, completed.stderr
+    info = plistlib.loads(target.read_bytes())
+    proof = {
+        "version": info["ND2WSIReleaseVersion"],
+        "package_version": info["ND2WSIPackageVersion"],
+        "edition": info["ND2WSIEdition"],
+        "bundle_name": info["CFBundleName"],
+        "bundle_id": info["CFBundleIdentifier"],
+        # PyInstaller sets CFBundleExecutable from the app name before the plist writer runs.
+        "executable": info["CFBundleName"],
+    }
+    gui = {"version": "2.6.4"}
+    assert verified_release_version(proof, gui, root=tmp_path) == release
+    with pytest.raises(ValueError, match="GUI package version"):
+        verified_release_version(proof, {"version": "2.6.3"}, root=tmp_path)
+    for key, wrong in (
+        ("version", "2.6.4_SLACS-module.3"),
+        ("package_version", "2.6.3"),
+        ("edition", "official" if revision else "SLACS-module"),
+        ("bundle_id", "com.nd2wsi.viewer" if revision else "com.nd2wsi.viewer.slacs"),
+        ("executable", "wrong-app"),
+    ):
+        with pytest.raises(ValueError, match="Candidate"):
+            verified_release_version({**proof, key: wrong}, gui, root=tmp_path)

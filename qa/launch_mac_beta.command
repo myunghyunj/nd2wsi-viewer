@@ -7,7 +7,18 @@ fail() { printf '\n%s\n' "$*" >&2; exit 1; }
 pin="$base/candidate.txt"
 [[ -r "$pin" ]] || fail 'The beta kit is incomplete. Extract the full beta kit and try again.'
 IFS=' ' read -r version source_sha run_id digest byte_count < "$pin"
-[[ "$version" =~ ^[0-9.]+$ && "$source_sha" =~ ^[a-f0-9]{40}$ && "$run_id" =~ ^[0-9]+$ && "$digest" =~ ^[a-f0-9]{64}$ && "$byte_count" =~ ^[1-9][0-9]*$ ]] || fail 'The candidate manifest is incomplete.'
+release_pattern='^[0-9]+(\.[0-9]+)+(_SLACS-module(\.[1-9][0-9]*)?)?$'
+[[ "$version" =~ $release_pattern && "$source_sha" =~ ^[a-f0-9]{40}$ && "$run_id" =~ ^[0-9]+$ && "$digest" =~ ^[a-f0-9]{64}$ && "$byte_count" =~ ^[1-9][0-9]*$ ]] || fail 'The candidate manifest is incomplete.'
+package_version="${version%%_*}"
+if [[ "$version" == "$package_version" ]]; then
+    edition=official
+    bundle_name=nd2wsi-viewer
+    bundle_id=com.nd2wsi.viewer
+else
+    edition=SLACS-module
+    bundle_name='nd2wsi-viewer SLACS'
+    bundle_id=com.nd2wsi.viewer.slacs
+fi
 real="$base/Fixtures/example_cell.nd2"
 ome="$base/Fixtures/two-scenes.ome.tif"
 xonly="$base/Fixtures/x-only.ome.tif"
@@ -32,10 +43,7 @@ printf 'Verifying beta %s, commit %s, Actions run %s…\n' "$version" "$source_s
 sha_line="$(/usr/bin/shasum -a 256 "$dmg")"
 [[ "${sha_line%% *}" == "$digest" ]] || fail 'Disk image digest differs from the CI manifest. Choose the image from the same run.'
 (cd "$base" && /usr/bin/shasum -a 256 -c fixtures.sha256) || fail 'A fixture or its viewing cache differs from this beta kit.'
-if [[ "$verify_only" == 1 ]]; then printf 'Candidate and fixtures verified.\n'; exit 0; fi
 [[ "$(uname -sm)" == 'Darwin arm64' ]] || fail 'This beta requires an Apple silicon Mac.'
-mkdir -p "$base/Runs"
-work="$(mktemp -d "$base/Runs/beta.XXXXXXXX")"
 volume="$(mktemp -d "${TMPDIR:-/tmp}/nd2wsi-beta.XXXXXXXX")"
 mounted=0
 cleanup() {
@@ -47,9 +55,17 @@ cleanup() {
 trap cleanup EXIT
 /usr/bin/hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$volume" "$dmg" >/dev/null || fail 'The verified disk image could not be mounted. Run this launcher from a logged-in macOS desktop.'
 mounted=1
-app="$volume/nd2wsi-viewer.app"
-exe="$app/Contents/MacOS/nd2wsi-viewer"
-[[ -x "$exe" && "$(/usr/bin/plutil -extract CFBundleIdentifier raw -o - "$app/Contents/Info.plist")" == com.nd2wsi.viewer && "$(/usr/bin/plutil -extract ND2WSIPackageVersion raw -o - "$app/Contents/Info.plist")" == "$version" ]] || fail 'The mounted app does not match the expected beta bundle.'
+app="$volume/$bundle_name.app"
+exe="$app/Contents/MacOS/$bundle_name"
+bundle_field() { /usr/bin/plutil -extract "$1" raw -o - "$app/Contents/Info.plist"; }
+[[ -x "$exe" && "$(bundle_field CFBundleIdentifier)" == "$bundle_id" &&
+   "$(bundle_field CFBundleExecutable)" == "$bundle_name" &&
+   "$(bundle_field ND2WSIEdition)" == "$edition" &&
+   "$(bundle_field ND2WSIPackageVersion)" == "$package_version" &&
+   "$(bundle_field ND2WSIReleaseVersion)" == "$version" ]] || fail 'The mounted app does not match the expected beta bundle.'
+if [[ "$verify_only" == 1 ]]; then printf 'Candidate and fixtures verified.\n'; exit 0; fi
+mkdir -p "$base/Runs"
+work="$(mktemp -d "$base/Runs/beta.XXXXXXXX")"
 mkdir -p "$work"/{sessions,settings,luts,renderer,support,preferences,temporary}
 export ND2WSI_WINDOW_SESSION_ROOT="$work/sessions" ND2WSI_UI_SETTINGS_ROOT="$work/settings"
 export ND2WSI_LUT_SETTINGS_ROOT="$work/luts" ND2WSI_RENDERER_STATE_ROOT="$work/renderer"
