@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import plistlib
+import runpy
 import shlex
 import shutil
 import stat
@@ -845,6 +846,11 @@ def test_macos_release_workflow_build_info_signing_status_reporting(tmp_path: Pa
     subprocess.run(["git", "-C", str(tmp_path), "config", "user.email", "test@example.com"], check=True)
     subprocess.run(["git", "-C", str(tmp_path), "config", "user.name", "Test"], check=True)
     shutil.copyfile(ROOT / "pyproject.toml", tmp_path / "pyproject.toml")
+    (tmp_path / "packaging").mkdir(parents=True)
+    shutil.copyfile(
+        ROOT / "packaging" / "macos_bundle_identity.py",
+        tmp_path / "packaging" / "macos_bundle_identity.py",
+    )
     subprocess.run(["git", "-C", str(tmp_path), "add", "pyproject.toml"], check=True)
     subprocess.run(["git", "-C", str(tmp_path), "commit", "-q", "-m", "init"], check=True)
     head_sha = subprocess.check_output(["git", "-C", str(tmp_path), "rev-parse", "HEAD"], text=True).strip()
@@ -866,8 +872,17 @@ def test_macos_release_workflow_build_info_signing_status_reporting(tmp_path: Pa
                 "ND2WSIPackageVersion": version,
                 "ND2WSIDevelopmentOnly": False,
                 "CFBundleIdentifier": "com.nd2wsi.viewer",
+                "CFBundleName": "nd2wsi-viewer",
+                "CFBundleDisplayName": "nd2wsi-viewer",
+                "CFBundleExecutable": "nd2wsi-viewer",
+                "ND2WSIEdition": "official",
+                "ND2WSIReleaseVersion": version,
+                "ND2WSIUpdatesOff": False,
                 "SUEnableAutomaticChecks": True,
                 "SUAutomaticallyUpdate": False,
+                "SUAllowsAutomaticUpdates": False,
+                "SUFeedURL": "https://raw.githubusercontent.com/myunghyunj/nd2wsi-viewer/main/updates/appcast.xml",
+                "SUPublicEDKey": "RSPZ8oXqjqXqByfHTCoiskGziFs+zAHNJ/fGa3N/hvk=",
             },
             handle,
         )
@@ -887,11 +902,22 @@ def test_macos_release_workflow_build_info_signing_status_reporting(tmp_path: Pa
     manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
     shutil.copyfile(manifest_path, app / "Contents" / "Resources" / "sdpc-codec-manifest.json")
 
-    # Replace the hardcoded example_cell.nd2 fixture SHA check in this isolated unit test
+    # Replace the hardcoded example_cell.nd2 fixture SHA check and mock the Mach-O
+    # app binary '--cli-self-check' runtime probe so this workflow proof test runs
+    # cross-platform (including on Windows CI where /private/tmp and Mach-O execution do not exist).
     fixture_bytes = b"synthetic-smoke-nd2"
     (tmp_path / "docs" / "example_cell.nd2").write_bytes(fixture_bytes)
     fixture_sha = hashlib.sha256(fixture_bytes).hexdigest()
-    adapted_script = proof_script.replace(
+    prelude = (
+        "import json as _json, subprocess as _sp\n"
+        "_orig_check_output = _sp.check_output\n"
+        "def _mock_check_output(cmd, *a, **kw):\n"
+        "    if isinstance(cmd, list) and len(cmd) >= 2 and cmd[1] == '--cli-self-check':\n"
+        f"        return _json.dumps({{'ok': True, 'ometiff': True, 'cli_help': True, 'package_version': {version!r}, 'updates_disabled': False}})\n"
+        "    return _orig_check_output(cmd, *a, **kw)\n"
+        "_sp.check_output = _mock_check_output\n"
+    )
+    adapted_script = prelude + proof_script.replace(
         "51d603317947b04c3b43c8e694f3ba97a16478ce30e795857ec6ae0321d41c33",
         fixture_sha,
     )
@@ -930,7 +956,11 @@ def test_macos_release_workflow_build_info_signing_status_reporting(tmp_path: Pa
     # 1. Default ad-hoc mode
     res_adhoc = run_proof({"MACOS_SIGNING_MODE": "ad-hoc"})
     assert res_adhoc.returncode == 0, res_adhoc.stderr
-    assert json.loads((output / "build-info.json").read_text(encoding="utf-8"))["signing"] == "ad-hoc"
+    proof = json.loads((output / "build-info.json").read_text(encoding="utf-8"))
+    assert proof["signing"] == "ad-hoc"
+    # Pass the actual workflow output to the beta packager to catch schema drift.
+    verify = runpy.run_path(str(ROOT / "qa/package_mac_beta.py"))["verified_release_version"]
+    assert verify(proof, {"version": version}, root=tmp_path) == version
 
     # 2. developer-id mode requires dmg-signing.log and non-ad-hoc identity
     (evidence / "dmg-signing.log").write_text("signed dmg\n", encoding="utf-8")
