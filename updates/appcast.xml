@@ -4,6 +4,18 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <channel>
         <title>nd2wsi-viewer</title>
         <item>
+            <title>2.6.19</title>
+            <pubDate>Tue, 29 Dec 2026 14:14:44 GMT</pubDate>
+            <sparkle:version>2.6.19</sparkle:version>
+            <sparkle:shortVersionString>2.6.19</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description><![CDATA[<h2>Maintenance update</h2>
+<p>This release updates the numcodecs dependency to 0.16.6 and strengthens verification of macOS packages.</p>
+<p><a href="https://github.com/myunghyunj/nd2wsi-viewer/releases/tag/v2.6.19">Full release notes</a></p>]]></description>
+            <enclosure url="https://github.com/myunghyunj/nd2wsi-viewer/releases/download/v2.6.19/nd2wsi-viewer-2.6.19-macos-arm64.dmg" length="139436785" type="application/octet-stream" sparkle:edSignature="WmkYVkOvXASL9IMH8JPnlroxSstbl63L9+9wF9nMHm9yeTex0VAr9RS4Ehvw+8EN/6VpkBcYmMD3h3sePFb9CQ=="></enclosure>
+        </item>
+        <item>
             <title>2.6.18</title>
             <pubDate>Fri, 25 Dec 2026 16:03:22 GMT</pubDate>
             <sparkle:version>2.6.18</sparkle:version>
@@ -818,6 +830,6 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
         </item>
     </channel>
 </rss><!-- sparkle-signatures:
-edSignature: 3ohVuFeOaZptd+p5Z3nq+ePAxQ6PQWVfu+ZCasCwj75vb1P7/LJ82teWvWYBLMdjiul8WksYVR56Ax6/feC5Dg==
-length: 85935
+edSignature: tgAWpTrnnupXIp7+wtZ6oNp8q5o66TDbXow6jvNi7do7It/fBooH6n1ZGSj6t+EMwEmtULs4Y2vfoaJescplBw==
+length: 86954
 -->
