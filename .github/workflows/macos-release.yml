@@ -218,7 +218,8 @@ jobs:
       - name: Verify Gatekeeper acceptance and stapled notarization tickets
         if: env.MACOS_SIGNING_MODE == 'notarized'
         run: |
-          app="$GITHUB_WORKSPACE/dist/macos/nd2wsi-viewer.app"
+          app_name="$(.venv/bin/python packaging/macos_bundle_identity.py --field bundle_name)"
+          app="$GITHUB_WORKSPACE/dist/macos/$app_name.app"
           dmg="$GITHUB_WORKSPACE/dist/macos/nd2wsi-viewer.dmg"
           xcrun stapler validate -v "$app" 2>&1 | tee dist/macos/build-evidence/stapler-app.log
           xcrun stapler validate -v "$dmg" 2>&1 | tee dist/macos/build-evidence/stapler-dmg.log
@@ -226,8 +227,9 @@ jobs:
           spctl -a -vvv -t open --context context:primary-signature "$dmg" 2>&1 | tee dist/macos/build-evidence/spctl-dmg.log
       - name: Verify the signed artifact and record build proof
         run: |
-          app="$GITHUB_WORKSPACE/dist/macos/nd2wsi-viewer.app"
-          [[ "$(lipo -archs "$app/Contents/MacOS/nd2wsi-viewer")" == arm64 ]]
+          app_name="$(.venv/bin/python packaging/macos_bundle_identity.py --field bundle_name)"
+          app="$GITHUB_WORKSPACE/dist/macos/$app_name.app"
+          [[ "$(lipo -archs "$app/Contents/MacOS/$app_name")" == arm64 ]]
           codesign --verify --deep --strict --verbose=2 "$app" 2>&1 | tee dist/macos/build-evidence/codesign-verification.log
           hdiutil verify dist/macos/nd2wsi-viewer.dmg 2>&1 | tee dist/macos/build-evidence/dmg-verification.log
           build/macapp/venv/bin/python -m pip freeze > dist/macos/build-evidence/packaged-environment.txt
@@ -262,6 +264,7 @@ jobs:
           import os
           import platform
           import plistlib
+          import runpy
           import subprocess
           import tomllib
           from pathlib import Path
@@ -273,16 +276,35 @@ jobs:
           root = Path.cwd()
           output = root / "dist/macos"
           evidence = output / "build-evidence"
-          app = output / "nd2wsi-viewer.app"
+          identity = runpy.run_path("packaging/macos_bundle_identity.py")["bundle_identity"](root)
+          app = output / (identity["bundle_name"] + ".app")
           with (app / "Contents/Info.plist").open("rb") as handle:
               info = plistlib.load(handle)
           with (root / "pyproject.toml").open("rb") as handle:
               version = tomllib.load(handle)["project"]["version"]
           assert info["ND2WSIPackageVersion"] == version
           assert info["ND2WSIDevelopmentOnly"] is False
-          assert info["CFBundleIdentifier"] == "com.nd2wsi.viewer"
-          assert info["SUEnableAutomaticChecks"] is True
+          assert info["CFBundleIdentifier"] == identity["bundle_id"]
+          assert info["CFBundleName"] == info["CFBundleDisplayName"] == identity["bundle_name"]
+          assert info["CFBundleExecutable"] == identity["executable"]
+          assert info["ND2WSIEdition"] == identity["edition"]
+          assert info["ND2WSIReleaseVersion"] == identity["release_version"]
+          assert info["ND2WSIUpdatesOff"] is identity["updates_off"]
+          assert info["SUEnableAutomaticChecks"] is (not identity["updates_off"])
           assert info["SUAutomaticallyUpdate"] is False
+          assert info["SUAllowsAutomaticUpdates"] is False
+          if identity["updates_off"]:
+              assert "SUFeedURL" not in info and "SUScheduledCheckInterval" not in info
+          else:
+              assert info["SUFeedURL"] == "https://raw.githubusercontent.com/myunghyunj/nd2wsi-viewer/main/updates/appcast.xml"
+          assert info["SUPublicEDKey"] == "RSPZ8oXqjqXqByfHTCoiskGziFs+zAHNJ/fGa3N/hvk="
+          runtime = json.loads(subprocess.check_output([
+              str(app / "Contents/MacOS" / identity["executable"]), "--cli-self-check", "-",
+          ], text=True, timeout=60, cwd="/private/tmp"))
+          assert runtime["ok"] is True
+          assert runtime["package_version"] == version
+          assert runtime["updates_disabled"] is identity["updates_off"]
+          (evidence / "packaged-update-policy.json").write_text(json.dumps(runtime, indent=2) + "\n")
           with (app / "Contents/Frameworks/Sparkle.framework/Versions/Current/Resources/Info.plist").open("rb") as handle:
               sparkle_version = plistlib.load(handle)["CFBundleShortVersionString"]
           assert sparkle_version == "2.9.6"
@@ -301,14 +323,14 @@ jobs:
           assert source_sha == os.environ["REQUESTED_REF"]
           signing_mode = os.environ.get("MACOS_SIGNING_MODE", "ad-hoc").strip() or "ad-hoc"
           assert signing_mode in {"ad-hoc", "developer-id", "notarized"}, f"Unexpected MACOS_SIGNING_MODE: {signing_mode}"
-          identity = os.environ.get("CODESIGN_IDENTITY", "-").strip() or "-"
+          codesign_identity = os.environ.get("CODESIGN_IDENTITY", "-").strip() or "-"
           if signing_mode == "ad-hoc":
-              assert identity == "-", f"Expected ad-hoc identity '-', got {identity!r}"
+              assert codesign_identity == "-", f"Expected ad-hoc identity '-', got {codesign_identity!r}"
           elif signing_mode == "developer-id":
-              assert identity != "-", "developer-id mode requires a non-ad-hoc CODESIGN_IDENTITY"
+              assert codesign_identity != "-", "developer-id mode requires a non-ad-hoc CODESIGN_IDENTITY"
               assert (evidence / "dmg-signing.log").is_file(), "Missing dmg-signing.log for developer-id build"
           elif signing_mode == "notarized":
-              assert identity != "-", "notarized mode requires a non-ad-hoc CODESIGN_IDENTITY"
+              assert codesign_identity != "-", "notarized mode requires a non-ad-hoc CODESIGN_IDENTITY"
               for required_log in ("dmg-signing.log", "stapler-app.log", "stapler-dmg.log", "spctl-app.log", "spctl-dmg.log"):
                   assert (evidence / required_log).is_file(), f"Missing notarization verification log: {required_log}"
           artifacts = {}
@@ -318,7 +340,14 @@ jobs:
               path.with_name(path.name + ".sha256").write_text(f"{digest}  {path.name}\n", encoding="ascii")
           proof = {
               "source_sha": source_sha,
-              "version": version,
+              "version": identity["release_version"],
+              "package_version": version,
+              "edition": identity["edition"],
+              "bundle_name": identity["bundle_name"],
+              "bundle_id": identity["bundle_id"],
+              "executable": identity["executable"],
+              "updates_disabled": identity["updates_off"],
+              "packaged_update_policy": runtime,
               "platform": platform.platform(),
               "architecture": platform.machine(),
               "python": platform.python_version(),
@@ -328,7 +357,7 @@ jobs:
               "sparkle_archive_sha256": os.environ["SPARKLE_SHA256"],
               "sdpc_manifest_sha256": sha256(manifest_path),
               "smoke_fixture_sha256": fixture_sha,
-              "app_executable_sha256": sha256(app / "Contents/MacOS/nd2wsi-viewer"),
+              "app_executable_sha256": sha256(app / "Contents/MacOS" / identity["executable"]),
               "signing": signing_mode,
               "packaged_headless_smoke": "passed",
               "native_gui_validation": "required on the downloaded artifact before release",
@@ -404,7 +433,8 @@ jobs:
           mount_dir=$(mktemp -d "$RUNNER_TEMP/gui-dmg.XXXXXX")
           hdiutil attach -readonly -nobrowse -mountpoint "$mount_dir" nd2wsi-viewer.dmg
           trap 'hdiutil detach "$mount_dir"' EXIT
-          "$mount_dir/nd2wsi-viewer.app/Contents/MacOS/nd2wsi-viewer" \
+          app_name="$(python3 "$GITHUB_WORKSPACE/packaging/macos_bundle_identity.py" --field bundle_name)"
+          "$mount_dir/$app_name.app/Contents/MacOS/$app_name" \
             --agent-window --gui-smoke "$RUNNER_TEMP/gui-fixtures/example_cell.nd2" \
             --smoke-report gui-smoke.json 2>&1 | tee gui-smoke.log
           python3 - <<'PY'

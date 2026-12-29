@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import re
+import runpy
 import shutil
 import subprocess
 from pathlib import Path
@@ -29,6 +30,20 @@ def sha256(path):
 
 def read_json(path):
     return json.loads(path.read_text(encoding="utf-8-sig"))
+
+
+def verified_release_version(proof, gui, *, root=REPO):
+    # The GUI reports the package version. The release label also identifies the
+    # edition and, for subsequent SLACS builds, the revision.
+    identify = runpy.run_path(str(REPO / "packaging/macos_bundle_identity.py"))["bundle_identity"]
+    expected = identify(root)
+    package_version = expected["package_version"]
+    require(re.fullmatch(r"[0-9]+(?:\.[0-9]+)+", package_version), "Expected a numeric package version")
+    for key in ("package_version", "edition", "bundle_name", "bundle_id", "executable"):
+        require(proof.get(key) == expected[key], f"Candidate {key} differs from the checked-out source")
+    require(proof.get("version") == expected["release_version"], "Candidate release version differs")
+    require(gui.get("version") == package_version, "GUI package version differs")
+    return expected["release_version"]
 
 
 def instructions(version, run_id):
@@ -68,15 +83,14 @@ To remove the trial, copy any exports you wish to keep and delete this kit.
 def package(fixtures, artifacts, output):
     proof = read_json(artifacts / "build-info.json")
     gui = read_json(artifacts / "gui-smoke.json")
-    version = proof["version"]
+    version = verified_release_version(proof, gui)
     commit = subprocess.check_output(["git", "-C", str(REPO), "rev-parse", "HEAD"], text=True).strip()
     run_id = os.environ["GITHUB_RUN_ID"]
-    require(re.fullmatch(r"[0-9]+(?:\.[0-9]+)+", version), "Expected a numeric release version")
     require(re.fullmatch(r"[0-9a-f]{40}", commit) and re.fullmatch(r"[0-9]+", run_id), "Invalid CI identity")
     require(proof["source_sha"] == commit and proof["run_url"] == (
         f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{run_id}"
     ), "Candidate provenance differs from the GUI job")
-    require(gui["ok"] and gui["slide"] and gui["bridge"] and gui["version"] == version
+    require(gui["ok"] and gui["slide"] and gui["bridge"]
             and gui["window_context"]["role"] == "agent" and gui["window_context"]["id"]
             and gui["native_keyboard"]["status"] == "passed", "Missing successful native Agent GUI report")
     dmg = artifacts / "nd2wsi-viewer.dmg"
