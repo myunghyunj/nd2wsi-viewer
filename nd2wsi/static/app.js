@@ -1460,14 +1460,10 @@ function buildViewer() {
     springStiffness: 8,
     zoomPerScroll: 1.4,
     minZoomImageRatio: 0.7,
-    // hardware-matched overzoom: cap at ~3 DEVICE pixels per image pixel,
-    // whatever the display density (OSD works in CSS pixels here)
-    // a stitched scan stops at 1.5 screen pixels per image pixel, which is
-    // plenty for its tiny pixels; a single camera field of a plate is
-    // 2044 px across and wants to be magnified well past that
-    maxZoomPixelRatio: state.info.kind === "plate"
-      ? 8
-      : Math.max(1.25, 3 / (window.devicePixelRatio || 1)),
+    // Modest digital zoom in CSS pixels regardless of display DPR, so Retina
+    // macOS displays reach the same 4 screen px per image px magnification as
+    // 1x Windows displays (plates retain 8x for single camera fields).
+    maxZoomPixelRatio: state.info.kind === "plate" ? 8 : 4,
     imageSmoothingEnabled: true,
     crossOriginPolicy: false,
     drawer: "canvas",
