@@ -20,6 +20,7 @@
 
 ## Recent updates
 
+- **[Digital zoom parity on 2D slides (2.6.20)](docs/release-notes-2.6.20.md).** Allow 2D slides and stitched ND2 scans to zoom up to 4 screen pixels per image pixel across Retina macOS and Windows displays, lifting the Retina Mac zoom ceiling without excessive super-zoom while keeping 8× magnification for single-field plates.
 - **[Dependency and installer checks (2.6.19)](docs/release-notes-2.6.19.md).** This maintenance release updates Numcodecs to 0.16.6 and checks the macOS app identity and Windows upgrade path for each edition.
 - **[Saved channel setups and LUT clipboard parity (2.6.18)](docs/release-notes-2.6.18.md).** Remember per-file channel on/off visibility alongside contrast, gamma, and custom colours across restarts and 2D Shading Correction, open brand-new files fresh without auto-saving unedited defaults, and copy/paste custom colours and visibility by channel name.
 - **[Windows Setup and export fixes (2.6.17)](docs/release-notes-2.6.17.md).** Install, upgrade, reinstall or remove the viewer from one EXE. Crops stop at the slide boundary and OME-Zarr exports keep sample numbers.
@@ -34,8 +35,8 @@
 
 | Platform | Download | Requirements |
 | --- | --- | --- |
-| macOS (2.6.19) | [DMG](https://github.com/myunghyunj/nd2wsi-viewer/releases/download/v2.6.19/nd2wsi-viewer-2.6.19-macos-arm64.dmg) | Apple silicon · macOS 14 or later |
-| Windows (2.6.19) | [Installer](https://github.com/myunghyunj/nd2wsi-viewer/releases/download/v2.6.19/nd2wsi-viewer-2.6.19-windows-x64-setup.exe) · [Portable ZIP](https://github.com/myunghyunj/nd2wsi-viewer/releases/download/v2.6.19/nd2wsi-viewer-2.6.19-windows-x64.zip) | Windows 11 (x64, or ARM64 via x64 emulation) · WebView2 |
+| macOS (2.6.20) | [DMG](https://github.com/myunghyunj/nd2wsi-viewer/releases/download/v2.6.20/nd2wsi-viewer-2.6.20-macos-arm64.dmg) | Apple silicon · macOS 14 or later |
+| Windows (2.6.20) | [Installer](https://github.com/myunghyunj/nd2wsi-viewer/releases/download/v2.6.20/nd2wsi-viewer-2.6.20-windows-x64-setup.exe) · [Portable ZIP](https://github.com/myunghyunj/nd2wsi-viewer/releases/download/v2.6.20/nd2wsi-viewer-2.6.20-windows-x64.zip) | Windows 11 (x64, or ARM64 via x64 emulation) · WebView2 |
 
 On macOS, drag the app into **Applications**; on first launch, choose **System Settings → Privacy & Security → Open Anyway** once (ad-hoc signed; use **Check for Updates…** from an installed copy or download the DMG manually). On Windows, close the viewer and open **Installer**. Choose **Install**, **Upgrade** or **Reinstall** as offered. Choose **Remove** to open the uninstall confirmation. For a portable copy, extract the entire **Portable ZIP** keeping `_internal` beside `nd2wsi-viewer.exe`, and allow the SmartScreen unsigned-publisher prompt if shown (verify against the accompanying `.sha256` checksum). See the [installation guide](docs/user-guide.md#get-started).
 
