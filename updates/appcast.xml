@@ -4,6 +4,17 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <channel>
         <title>nd2wsi-viewer</title>
         <item>
+            <title>2.6.20</title>
+            <pubDate>Thu, 31 Dec 2026 00:54:23 GMT</pubDate>
+            <sparkle:version>2.6.20</sparkle:version>
+            <sparkle:shortVersionString>2.6.20</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description><![CDATA[<h2>nd2wsi-viewer 2.6.20</h2><ul><li>Allowed 2D slides and stitched ND2 scans to zoom up to 4 screen pixels per image pixel across Retina macOS and Windows displays (800% device-pixel zoom on 2x Retina macOS, 400% on 1x Windows), lifting the Retina Mac zoom ceiling (#32) without excessive overzoom while keeping 8x magnification for single-field plates.</li><li>Verified calibrated scale bar rendering, active pyramid level indicators, and viewport zoom bounds across the expanded digital zoom range.</li><li>Tested the upgrade from 2.6.19 on Windows, including annotation retention through upgrade and removal.</li></ul>
+<p><a href="https://github.com/myunghyunj/nd2wsi-viewer/releases/tag/v2.6.20">Full release notes</a></p>]]></description>
+            <enclosure url="https://github.com/myunghyunj/nd2wsi-viewer/releases/download/v2.6.20/nd2wsi-viewer-2.6.20-macos-arm64.dmg" length="135035569" type="application/octet-stream" sparkle:edSignature="LpUOssQwSjo+kDcwJYAvWC3BygemfAGvOGhn8xZ7OchefXZgXsoVgMfJmvaC66oM1/qljaJ1Otiofn0CPaWmAA=="></enclosure>
+        </item>
+        <item>
             <title>2.6.19</title>
             <pubDate>Tue, 29 Dec 2026 14:14:44 GMT</pubDate>
             <sparkle:version>2.6.19</sparkle:version>
@@ -830,6 +841,6 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
         </item>
     </channel>
 </rss><!-- sparkle-signatures:
-edSignature: tgAWpTrnnupXIp7+wtZ6oNp8q5o66TDbXow6jvNi7do7It/fBooH6n1ZGSj6t+EMwEmtULs4Y2vfoaJescplBw==
-length: 86954
+edSignature: nlRU2VOEGVNRS1d16N8GrEPynbp8h6V763fSk4ZCn2r1pea/wx5Fm2m6VfXSBlQLpdpxXReos59nzFPwOPBHAA==
+length: 88457
 -->
