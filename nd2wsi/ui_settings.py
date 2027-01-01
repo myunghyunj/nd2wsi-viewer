@@ -98,7 +98,26 @@ def _clean_json_value(value: Any, *, depth: int = 0) -> Any:
     raise ValueError(f"Unsupported UI settings value type: {type(value).__name__}")
 
 
-def _sanitize_panels(raw_panels: Any) -> dict[str, dict[str, Any]]:
+MIN_MAX_ZOOM_PCT = 100
+MAX_MAX_ZOOM_PCT = 800
+
+
+def _sanitize_zoom_panel(val: Mapping[str, Any]) -> dict[str, Any]:
+    cleaned = _clean_json_value(val, depth=1)
+    if "maxZoomPct" in cleaned and cleaned["maxZoomPct"] is not None:
+        raw_mz = cleaned["maxZoomPct"]
+        if type(raw_mz) not in (int, float) or not math.isfinite(raw_mz):
+            raise ValueError("maxZoomPct must be a finite number between 100 and 800")
+        rounded = int(round(float(raw_mz)))
+        if not (MIN_MAX_ZOOM_PCT <= rounded <= MAX_MAX_ZOOM_PCT):
+            raise ValueError(
+                f"maxZoomPct must be between {MIN_MAX_ZOOM_PCT} and {MAX_MAX_ZOOM_PCT}"
+            )
+        cleaned["maxZoomPct"] = rounded
+    return cleaned
+
+
+def _sanitize_panels(raw_panels: Any, *, drop_invalid: bool = False) -> dict[str, dict[str, Any]]:
     if not isinstance(raw_panels, Mapping):
         raise ValueError("panels must be a mapping")
     if len(raw_panels) > MAX_PANELS:
@@ -106,10 +125,18 @@ def _sanitize_panels(raw_panels: Any) -> dict[str, dict[str, Any]]:
     clean: dict[str, dict[str, Any]] = {}
     for key, val in raw_panels.items():
         if not isinstance(key, str) or not 1 <= len(key) <= 64:
+            if drop_invalid:
+                continue
             raise ValueError("Panel key must be a non-empty string (<= 64 chars)")
         if not isinstance(val, Mapping):
+            if drop_invalid:
+                continue
             raise ValueError("Each panel entry must be a mapping")
-        clean[key] = _clean_json_value(val, depth=1)
+        try:
+            clean[key] = _sanitize_zoom_panel(val) if key == "zoom" else _clean_json_value(val, depth=1)
+        except ValueError:
+            if not drop_invalid:
+                raise
     return clean
 
 
@@ -168,7 +195,7 @@ def _read_document_unlocked(path: Path) -> dict[str, Any]:
     raw_panels = loaded.get("panels")
     if isinstance(raw_panels, Mapping):
         try:
-            doc["panels"] = _sanitize_panels(raw_panels)
+            doc["panels"] = _sanitize_panels(raw_panels, drop_invalid=True)
         except ValueError:
             pass
     raw_recent = loaded.get("recentFiles")
@@ -232,7 +259,11 @@ def _apply_ui_patch(doc: dict[str, Any], patch: Mapping[str, Any]) -> dict[str, 
             if val is None:
                 merged_panels.pop(key, None)
             elif isinstance(val, Mapping):
-                merged_panels[key] = _clean_json_value(val, depth=1)
+                merged_panels[key] = (
+                    _sanitize_zoom_panel(val)
+                    if key == "zoom"
+                    else _clean_json_value(val, depth=1)
+                )
             else:
                 raise ValueError("Each panel entry must be a mapping or None")
         if len(merged_panels) > MAX_PANELS:

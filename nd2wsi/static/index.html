@@ -330,6 +330,7 @@
       <button class="zc-btn" id="zoom-in" title="Zoom in" aria-label="Zoom in">+</button>
       <button class="zc-btn" id="zoom-out" title="Zoom out" aria-label="Zoom out">−</button>
       <button class="zc-btn" id="zoom-fit" title="Fit slide (0)" aria-label="Fit slide">⌾</button>
+      <button type="button" class="zc-btn zc-enhance" id="zoom-enhance" aria-pressed="false" title="Enhance 2× (display-only optical sharpening)" aria-label="Enhance 2×"><svg class="zc-enhance-glyph" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M8 1.6C8.45 5.15 10.85 7.55 14.4 8 10.85 8.45 8.45 10.85 8 14.4 7.55 10.85 5.15 8.45 1.6 8 5.15 7.55 7.55 5.15 8 1.6Z" /></svg></button>
     </div>
 
     <aside id="ann-recovery" hidden aria-label="Annotation recovery">
@@ -342,7 +343,7 @@
   </div>
 
   <footer id="statusbar">
-    <span class="cell"><span class="label">Zoom</span><span class="value" id="zoom-val">–</span></span>
+    <button type="button" class="cell zoom-cell-btn" id="zoom-cell" aria-haspopup="dialog" aria-expanded="false" aria-controls="zoom-max-popover" title="Set maximum zoom limit"><span class="label">Zoom</span><span class="value" id="zoom-val">–</span></button>
     <span class="cell" id="pixel-cell" title="Press I to show the Pixel Inspector"><span class="label">Pixel</span><span class="value" id="pos-px">–</span></span>
     <span class="cell" id="level-cell"><span class="label">Level</span><span id="level-lamps"></span></span>
     <span class="spacer"></span>
@@ -374,6 +375,24 @@
   <div class="status-detail" id="plate-cache-cell" hidden title="The thumbnail store beside the file fills in the background"><span class="label">Cache</span><span class="value" id="plate-cache-val"></span></div>
   <div class="status-detail" id="export-cell" hidden><span class="label">Export</span><span id="export-bar"><span id="export-fill"></span></span><span class="value" id="export-pct">0 %</span></div>
   <div id="plane-note"></div>
+</div>
+<div id="zoom-max-popover" role="dialog" aria-label="Maximum zoom limit" hidden>
+  <div class="zoom-max-head">
+    <span class="zoom-max-title">Max Zoom</span>
+    <span class="zoom-max-range">100–800 %</span>
+  </div>
+  <div class="zoom-max-presets" role="group" aria-label="Preset zoom limits">
+    <button type="button" class="btn zoom-max-preset" data-max-zoom="400">400 %</button>
+    <button type="button" class="btn zoom-max-preset" data-max-zoom="600">600 %</button>
+    <button type="button" class="btn zoom-max-preset" data-max-zoom="800">800 %</button>
+  </div>
+  <form id="zoom-max-form" class="zoom-max-custom">
+    <label for="zoom-max-input" class="zoom-max-custom-label">Custom</label>
+    <input id="zoom-max-input" class="dim" type="number" inputmode="numeric" min="100" max="800" step="50" aria-label="Custom maximum zoom percent" />
+    <span class="zoom-max-unit">%</span>
+    <button type="submit" class="btn primary zoom-max-apply">Set</button>
+  </form>
+  <p id="zoom-max-error" class="zoom-max-error" role="alert" hidden></p>
 </div>
 <div id="shortcuts-modal" class="shortcuts-overlay" role="dialog" aria-modal="true" aria-labelledby="shortcuts-modal-title" hidden>
   <div class="shortcuts-card">
