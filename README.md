@@ -21,9 +21,9 @@
 
 ## Recent updates
 
+- **[Seamless Enhance 2× tile rendering and widefield haze clearing (2.8.1)](docs/release-notes-2.8.1.md).** Fix an OpenSeadragon WebGL/Canvas `sourceBounds` bug where `1024 × 1024` **Enhance 2×** (`✦`) tiles drew only their top-left `512 × 512` quarter across tile seams, and upgrade fluorescence **Enhance 2×** with widefield defocus-haze clearing and accelerated Airy PSF restoration.
 - **[Max zoom limit, 4:4:4 chroma, and Enhance 2× (2.8.0)](docs/release-notes-2.8.0.md).** Set a saved `100–800 %` zoom ceiling from the status-bar **Zoom** readout, serve `Level 0` tiles in full `4:4:4` chroma, and toggle display-only **Enhance 2×** (`✦`) without altering pixel readouts or exports.
 - **[Faster rendering and leaner bundles (2.7.0)](docs/release-notes-2.7.0.md).** Accelerate 16-bit histograms ~40× and SIMD tile encoding 3–5×, remove LUT/plane blank flashes, and trim packaged app size by 16 %.
-- **[Digital zoom parity on 2D slides (2.6.20)](docs/release-notes-2.6.20.md).** Allow 2D slides and stitched ND2 scans to zoom up to 4 screen pixels per image pixel across Retina macOS and Windows displays.
 
 <p align="center">
   <img src="docs/overview-sdpc.png" alt="Brightfield SVS slide with Slide Info in the light appearance" width="50%"><img src="docs/overview-nd2.png" alt="Fluorescence ND2 image with Channels &amp; LUTs in the dark appearance" width="50%">
@@ -31,10 +31,10 @@
 
 ## Download
 
-| Platform | Download · 2.8.0 (SLACS-module) | Requirements |
+| Platform | Download · 2.8.1 (SLACS-module) | Requirements |
 | --- | --- | --- |
-| macOS | [DMG](https://github.com/myunghyunj/nd2wsi-viewer/releases/download/v2.8.0_SLACS-module/nd2wsi-viewer-2.8.0_SLACS-module-macos-arm64.dmg) | Apple silicon · macOS 14 or later |
-| Windows | [Installer](https://github.com/myunghyunj/nd2wsi-viewer/releases/download/v2.8.0_SLACS-module/nd2wsi-viewer-2.8.0_SLACS-module-windows-x64-setup.exe) · [Portable ZIP](https://github.com/myunghyunj/nd2wsi-viewer/releases/download/v2.8.0_SLACS-module/nd2wsi-viewer-2.8.0_SLACS-module-windows-x64.zip) | Windows 11 (x64, or ARM64 via x64 emulation) or 64-bit Windows 10 (`10240+`) · offline bundled WebView2 |
+| macOS | [DMG](https://github.com/myunghyunj/nd2wsi-viewer/releases/download/v2.8.1_SLACS-module/nd2wsi-viewer-2.8.1_SLACS-module-macos-arm64.dmg) | Apple silicon · macOS 14 or later |
+| Windows | [Installer](https://github.com/myunghyunj/nd2wsi-viewer/releases/download/v2.8.1_SLACS-module/nd2wsi-viewer-2.8.1_SLACS-module-windows-x64-setup.exe) · [Portable ZIP](https://github.com/myunghyunj/nd2wsi-viewer/releases/download/v2.8.1_SLACS-module/nd2wsi-viewer-2.8.1_SLACS-module-windows-x64.zip) | Windows 11 (x64, or ARM64 via x64 emulation) or 64-bit Windows 10 (`10240+`) · offline bundled WebView2 |
 
 On macOS, drag `nd2wsi-viewer SLACS.app` into **Applications**; on first launch, choose **System Settings → Privacy & Security → Open Anyway** once (ad-hoc signed; automatic public-viewer update checks are disabled on `SLACS-module` builds). On Windows, close the viewer and open **Installer**. Choose **Install**, **Upgrade** or **Reinstall** as offered. Choose **Remove** to open the uninstall confirmation. For a portable copy, extract the entire **Portable ZIP** keeping `_internal` beside `nd2wsi-viewer.exe` (both bundle the offline Microsoft Edge WebView2 Runtime), and allow the SmartScreen unsigned-publisher prompt if shown (verify against the accompanying `.sha256` checksum). See the [installation guide](docs/user-guide.md#get-started).
 

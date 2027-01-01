@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nd2wsi-viewer"
-version = "2.8.0"
+version = "2.8.1"
 description = "Local whole-slide and confocal microscopy viewer for Nikon ND2, Zeiss CZI, Leica LIF, OME-TIFF, Aperio SVS, and SDPC, with native-value ROI export"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -74,5 +74,4 @@ filterwarnings = [
 ]
 markers = [
   "realdata: tests that need the example acquisitions from the testdata release",
-  "slacs_edition: keep this line's shipped update setting (nd2wsi/edition.py) instead of the public policy",
 ]
