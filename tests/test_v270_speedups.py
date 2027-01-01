@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -329,6 +330,7 @@ def test_pixel_probe_stays_idle_when_hud_hidden_and_backdrop_bridges_lut_reset()
     assert out["viewerDestroyed"] == 1
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="macOS .app bundle uses POSIX relative symlinks")
 def test_prune_macos_bundle_preserves_cross_symlinks_and_refuses_external_links(
     tmp_path: Path,
 ) -> None:
