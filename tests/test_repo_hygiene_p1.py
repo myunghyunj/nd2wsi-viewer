@@ -107,6 +107,7 @@ def _extract_links(md_path: Path) -> list[str]:
         "docs/release-notes-2.6.20.md",
         "docs/release-notes-2.7.0.md",
         "docs/release-notes-2.8.0.md",
+        "docs/release-notes-2.8.1.md",
     ],
 )
 def test_relative_links_and_anchors_resolve(doc_rel: str) -> None:
@@ -133,6 +134,7 @@ def test_relative_links_and_anchors_resolve(doc_rel: str) -> None:
         "docs/release-notes-2.6.20.md",
         "docs/release-notes-2.7.0.md",
         "docs/release-notes-2.8.0.md",
+        "docs/release-notes-2.8.1.md",
     )
 
     for raw in targets:
@@ -176,6 +178,7 @@ def test_relative_links_and_anchors_resolve(doc_rel: str) -> None:
         "docs/release-notes-2.6.20.md",
         "docs/release-notes-2.7.0.md",
         "docs/release-notes-2.8.0.md",
+        "docs/release-notes-2.8.1.md",
         "packaging/WINDOWS-README.txt",
         "THIRD_PARTY_NOTICES.md",
     ],
@@ -194,9 +197,9 @@ def test_readme_positioning_and_sections_are_synced() -> None:
     assert ">Astromap<" in readme
     assert "## Latest update" not in readme
     assert "## Recent updates" in readme
-    for ver in ("2.8.0", "2.7.0", "2.6.20"):
+    for ver in ("2.8.1", "2.8.0", "2.7.0"):
         assert f"docs/release-notes-{ver}.md" in readme
-    for older in ("2.6.19", "2.6.18", "2.6.17", "2.6.16", "2.6.15"):
+    for older in ("2.6.20", "2.6.19", "2.6.18", "2.6.17", "2.6.16", "2.6.15"):
         assert f"docs/release-notes-{older}.md" not in readme
     assert (
         'src="docs/overview-sdpc.png" '
