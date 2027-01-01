@@ -61,10 +61,10 @@ These display controls leave source pixels unchanged.
 
 ### High-magnification zoom & Enhance 2×
 
-![600% split comparison of Standard tiles and Enhance 2× with the Max Zoom popover and diamond toggle](docs/enhance-2x.png)
+![Side-by-side 600% comparison of the same tissue region with Standard tiles on the left and Enhance 2× on the right](docs/enhance-2x.png)
 
 - Click **Zoom** in the status bar to save your max zoom limit (`100–800 %`), with full `4:4:4` chroma on `Level 0` tiles so red and blue channels stay sharp.
-- Toggle **`✦` (`Enhance 2×`, off by default)** in the bottom-right zoom controls for live PSF restoration and `2×` super-sampling at high zoom (`0 GB` extra disk).
+- Toggle **`✦` (`Enhance 2×`, off by default)** in the bottom-right zoom controls for live widefield haze clearing, Airy PSF deconvolution, and `2×` super-sampling at high zoom (`0 GB` extra disk).
 - Display-only: **Pixel Inspector (`I`)**, **Astromap**, and **ND2 / OME-TIFF / PNG / JPEG** exports always read unmodified source pixels.
 
 ### Z-stacks, time series and plates

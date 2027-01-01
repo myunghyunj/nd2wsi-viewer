@@ -759,16 +759,70 @@ def composite(
 _BRIGHTFIELD_LABELS = frozenset({"BF", "BRIGHTFIELD", "DIC", "TD", "TRANS", "PH", "PHASE"})
 
 
-def _blur_060(plane: np.ndarray) -> np.ndarray:
-    """Separable [0.18, 0.64, 0.18] float32 Gaussian filter (sigma = 0.60 px)."""
-    padded = np.pad(plane, ((1, 1), (1, 1)), mode="edge")
-    horiz = np.float32(0.18) * padded[:, :-2] + np.float32(0.64) * padded[:, 1:-1] + np.float32(0.18) * padded[:, 2:]
-    return np.float32(0.18) * horiz[:-2, :] + np.float32(0.64) * horiz[1:-1, :] + np.float32(0.18) * horiz[2:, :]
+def _blur_049(plane: np.ndarray) -> np.ndarray:
+    """Separable [0.12, 0.76, 0.12] float32 filter (sigma = 0.49 px) for single-pixel shot noise."""
+    px = np.pad(plane, ((0, 0), (1, 1)), mode="edge")
+    hx = (
+        np.float32(0.12) * (px[:, :-2] + px[:, 2:])
+        + np.float32(0.76) * px[:, 1:-1]
+    )
+    py = np.pad(hx, ((1, 1), (0, 0)), mode="edge")
+    return (
+        np.float32(0.12) * (py[:-2, :] + py[2:, :])
+        + np.float32(0.76) * py[1:-1, :]
+    )
 
 
-def _blur_psf(plane: np.ndarray) -> np.ndarray:
-    """Two-pass separable filter with combined sigma = sqrt(0.36 + 0.36) = 0.8485 px."""
-    return _blur_060(_blur_060(plane))
+def _blur_airy_120(
+    plane: np.ndarray,
+    hx: np.ndarray | None = None,
+    out: np.ndarray | None = None,
+) -> np.ndarray:
+    """Separable 5-tap Gaussian filter (sigma = 1.20 px) matching widefield Airy PSF."""
+    k0, k1, k2 = np.float32(0.06136), np.float32(0.24477), np.float32(0.38774)
+    if min(plane.shape) < 5 or hx is None or out is None:
+        px = np.pad(plane, ((0, 0), (2, 2)), mode="edge")
+        h_tmp = k0 * (px[:, :-4] + px[:, 4:]) + k1 * (px[:, 1:-3] + px[:, 3:-1]) + k2 * px[:, 2:-2]
+        py = np.pad(h_tmp, ((2, 2), (0, 0)), mode="edge")
+        return k0 * (py[:-4, :] + py[4:, :]) + k1 * (py[1:-3, :] + py[3:-1, :]) + k2 * py[2:-2, :]
+
+    hx[:, 2:-2] = k2 * plane[:, 2:-2]
+    hx[:, 2:-2] += k1 * (plane[:, 1:-3] + plane[:, 3:-1])
+    hx[:, 2:-2] += k0 * (plane[:, :-4] + plane[:, 4:])
+    hx[:, 0] = (k0 + k1 + k2) * plane[:, 0] + k1 * plane[:, 1] + k0 * plane[:, 2]
+    hx[:, 1] = k0 * plane[:, 0] + (k1 + k2) * plane[:, 1] + k1 * plane[:, 2] + k0 * plane[:, 3]
+    hx[:, -2] = k0 * plane[:, -4] + k1 * plane[:, -3] + (k2 + k1) * plane[:, -2] + k0 * plane[:, -1]
+    hx[:, -1] = k0 * plane[:, -3] + k1 * plane[:, -2] + (k2 + k1 + k0) * plane[:, -1]
+
+    out[2:-2, :] = k2 * hx[2:-2, :]
+    out[2:-2, :] += k1 * (hx[1:-3, :] + hx[3:-1, :])
+    out[2:-2, :] += k0 * (hx[:-4, :] + hx[4:, :])
+    out[0, :] = (k0 + k1 + k2) * hx[0, :] + k1 * hx[1, :] + k0 * hx[2, :]
+    out[1, :] = k0 * hx[0, :] + (k1 + k2) * hx[1, :] + k1 * hx[2, :] + k0 * hx[3, :]
+    out[-2, :] = k0 * hx[-4, :] + k1 * hx[-3, :] + (k2 + k1) * hx[-2, :] + k0 * hx[-1, :]
+    out[-1, :] = k0 * hx[-3, :] + k1 * hx[-2, :] + (k2 + k1 + k0) * hx[-1, :]
+    return out
+
+
+def _haze_defocus_53(plane: np.ndarray) -> np.ndarray:
+    """Shift-invariant two-pass 13-tap box filter (sigma = 5.29 px) estimating widefield defocus haze."""
+    r = 6
+    w = 13
+    inv = np.float32(1.0 / 13.0)
+    cur = plane
+    for _ in range(2):
+        px = np.pad(cur, ((0, 0), (r, r)), mode="edge")
+        csx = np.empty((px.shape[0], px.shape[1] + 1), dtype=np.float32)
+        csx[:, 0] = 0.0
+        np.cumsum(px, axis=1, out=csx[:, 1:])
+        hx = (csx[:, w:] - csx[:, :-w]) * inv
+
+        py = np.pad(hx, ((r, r), (0, 0)), mode="edge")
+        csy = np.empty((py.shape[0] + 1, py.shape[1]), dtype=np.float32)
+        csy[0, :] = 0.0
+        np.cumsum(py, axis=0, out=csy[1:, :])
+        cur = (csy[w:, :] - csy[:-w, :]) * inv
+    return cur
 
 
 def _read_cached_tile_with_halo(
@@ -830,11 +884,17 @@ def _deconvolve_fluorescence_channels(
     channels: list[int],
     windows: list[tuple[float, float]],
 ) -> np.ndarray:
-    """Sub-diffraction shot-noise suppression + 4-iteration damped linear-photon RL restoration."""
+    """Widefield defocus-haze clearing + Biggs-Andrews accelerated Airy PSF Richardson-Lucy restoration."""
     omero_chs = (attrs.get("omero") or {}).get("channels") or []
     out = raw_pad.astype(np.float32, copy=True)
-    pedestal = np.float32(0.03)
+    pedestal = np.float32(0.02)
     eps = np.float32(1e-4)
+    _, ph, pw = out.shape
+    use_fast_buf = min(ph, pw) >= 5
+    hx_buf = np.empty((ph, pw), dtype=np.float32) if use_fast_buf else None
+    b1_buf = np.empty((ph, pw), dtype=np.float32) if use_fast_buf else None
+    b2_buf = np.empty((ph, pw), dtype=np.float32) if use_fast_buf else None
+
     for ci in channels:
         if not (0 <= ci < out.shape[0]):
             continue
@@ -847,24 +907,42 @@ def _deconvolve_fluorescence_channels(
             plane = np.nan_to_num(plane, nan=float(lo), posinf=float(hi), neginf=float(lo))
         if label in _BRIGHTFIELD_LABELS:
             lin = (plane - lo_f) / span
-            out[ci] = _blur_060(lin) * span + lo_f
+            out[ci] = _blur_049(lin) * span + lo_f
             continue
 
         lin = np.maximum(plane - lo_f, np.float32(0.0)) / span
-        denoised = _blur_060(lin)
-        smooth_env = _blur_psf(denoised)
+        clean = _blur_049(lin)
+        haze = _haze_defocus_53(clean)
+        cleared = np.maximum(clean - np.float32(0.26) * haze, np.float32(0.0)) * np.float32(1.15)
+        smooth_env = _blur_airy_120(cleared, hx_buf, b1_buf).copy()
         snr_gate = np.clip(
-            (smooth_env - np.float32(0.032)) * np.float32(1.0 / 0.085),
+            (smooth_env - np.float32(0.024)) * np.float32(1.0 / 0.068),
             np.float32(0.0),
             np.float32(1.0),
         )
-        obs = denoised + pedestal
-        est = obs
-        for _ in range(4):
-            reblur = _blur_psf(est) + eps
-            est = est * _blur_psf(obs / reblur)
-        rl = np.maximum(est - pedestal, np.float32(0.0))
-        restored = denoised + snr_gate * (rl - denoised)
+        obs = cleared + pedestal
+        x_est = obs.copy()
+        y_acc = obs.copy()
+        for it in range(4):
+            reblur = _blur_airy_120(y_acc, hx_buf, b1_buf)
+            if use_fast_buf and b1_buf is not None and b2_buf is not None:
+                np.add(reblur, eps, out=b1_buf)
+                np.divide(obs, b1_buf, out=b1_buf)
+                corr = _blur_airy_120(b1_buf, hx_buf, b2_buf)
+                np.multiply(y_acc, corr, out=b2_buf)
+                x_new = b2_buf.copy()
+            else:
+                x_new = y_acc * _blur_airy_120(obs / (reblur + eps))
+            if it >= 1:
+                y_acc = np.maximum(x_new + np.float32(0.60) * (x_new - x_est), eps)
+            else:
+                y_acc = x_new
+            x_est = x_new
+        rl = np.maximum(x_est - pedestal, np.float32(0.0))
+        restored = np.maximum(
+            clean * np.float32(0.76) * (np.float32(1.0) - snr_gate) + snr_gate * rl,
+            np.float32(0.0),
+        )
         out[ci] = restored * span + lo_f
     return out
 
@@ -910,16 +988,16 @@ def render_tile(
     if enhance == "2x" and is_finest:
         from PIL import Image, ImageFilter
 
-        halo = 8
+        halo = 18
         raw_pad, pad_left, pad_top = _read_cached_tile_with_halo(
             root, attrs, lv["path"], tile, lw, lh, tx, ty, x, y, w, h, halo, channels
         )
         if not is_rgb and not white_is_zero:
             proc_pad = _deconvolve_fluorescence_channels(raw_pad, attrs, channels, windows)
-            unsharp = ImageFilter.UnsharpMask(radius=0.9, percent=60, threshold=4)
+            unsharp = ImageFilter.UnsharpMask(radius=1.05, percent=55, threshold=3)
         else:
             proc_pad = raw_pad
-            unsharp = ImageFilter.UnsharpMask(radius=0.85, percent=45, threshold=5)
+            unsharp = ImageFilter.UnsharpMask(radius=0.95, percent=50, threshold=4)
 
         rgb_pad = composite(
             proc_pad, channels, windows, colors, is_rgb, gammas, white_is_zero=white_is_zero
