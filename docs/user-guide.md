@@ -289,9 +289,12 @@ experiment/
 ├── slide.nd2
 └── nd2wsi/
     ├── annotations/     your pins, rulers, boxes, and notes
-    └── caches/
-        └── slide.nd2--t0-p0-zmid.nd2svs
+    ├── caches/
+    │   └── slide.nd2--t0-p0-zmid.nd2svs
+    └── enhance2x/       optional pre-baked Enhance 2× viewing cache (*.enhance2x)
 ```
+
+Clicking **Zoom** in the status bar saves your preferred maximum zoom limit (`100–800 %`), and clicking **`✦` (`Enhance 2×`)** in the bottom-right zoom controls optionally pre-bakes a coordinate-invariant `2×` optical-clearing pyramid cache in `nd2wsi/enhance2x/` (**Option / Alt-click** or right-click **`✦`** removes that `.enhance2x` file anytime without touching `.nd2svs` caches or annotations).
 
 Version 2.0 stores each cache as one `.nd2svs` file. It contains the manifest,
 OME-Zarr v2 metadata and compressed image chunks in an application-owned SQLite
