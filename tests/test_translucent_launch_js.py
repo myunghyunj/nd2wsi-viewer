@@ -812,7 +812,7 @@ def test_build_viewer_wires_paint_gate_max_tiles_and_filters_tile_errors():
     })();
     """
     out = json.loads(run_node(script, APP, check=True, timeout=10).stdout)
-    assert out["maxTilesPerFrame"] == 6
+    assert out["maxTilesPerFrame"] == 16
     assert out["imageLoaderLimit"] == 6
     assert out["gateInited"] == "?g=g1"
     assert out["events"] == [

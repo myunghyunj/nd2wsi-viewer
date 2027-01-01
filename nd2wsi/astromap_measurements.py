@@ -43,6 +43,20 @@ def _native_mean(array, channel, box):
             count += block.size
         return count, Decimal(integer_sum) / Decimal(count) if count else None
 
+    if dtype == np.dtype(np.float32):
+        # Each <=512x512 float32 block has <=262,144 samples; a float64 pairwise
+        # NumPy sum per block cannot overflow and retains >29 extra mantissa bits
+        # without boxing millions of scalars through a Python generator.
+        block_sums: list[float] = []
+        for block in blocks():
+            mask = np.isfinite(block)
+            n_fin = int(mask.sum())
+            if n_fin:
+                count += n_fin
+                block_sums.append(float(np.where(mask, block, np.float32(0.0)).sum(dtype=np.float64)))
+        total = math.fsum(block_sums)
+        return count, float(total / count) if count else None
+
     def finite_values():
         nonlocal count
         for block in blocks():

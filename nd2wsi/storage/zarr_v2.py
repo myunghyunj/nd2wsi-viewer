@@ -361,6 +361,7 @@ class ZarrV2RegionReader:
         path: str,
         fetch: Callable[[str], bytes | None],
         spread: Callable[[list[Callable[[], None]]], None] | None = None,
+        fetch_many: Callable[[list[str]], dict[str, bytes]] | None = None,
     ):
         if not isinstance(metadata, dict):
             raise ValueError("direct reads need a JSON object for Zarr metadata")
@@ -395,6 +396,8 @@ class ZarrV2RegionReader:
         self._prefix = f"{path}/" if path else ""
         self._fetch = fetch
         self._spread = spread
+        self._fetch_many = fetch_many
+        self._full_inner = tuple(slice(0, edge) for edge in self.chunk_shape[1:])
 
     @classmethod
     def open(
@@ -402,13 +405,14 @@ class ZarrV2RegionReader:
         path: str,
         fetch: Callable[[str], bytes | None],
         spread: Callable[[list[Callable[[], None]]], None] | None = None,
+        fetch_many: Callable[[list[str]], dict[str, bytes]] | None = None,
     ) -> ZarrV2RegionReader | None:
         """The reader for the array at ``path``, or None when only Zarr can read it."""
         raw = fetch(f"{path}/.zarray" if path else ".zarray")
         if raw is None:
             return None
         try:
-            return cls(json.loads(raw), path, fetch, spread)
+            return cls(json.loads(raw), path, fetch, spread, fetch_many=fetch_many)
         except UnsafeZarrArrayError:
             raise
         except (ValueError, TypeError, KeyError):
@@ -453,8 +457,12 @@ class ZarrV2RegionReader:
         by_chunk: dict[int, list[tuple[int, int]]] = {}
         for slot, row in enumerate(rows):
             by_chunk.setdefault(row // step, []).append((slot, row % step))
+        prefetched: dict[str, bytes] | None = None
+        if len(by_chunk) > 1 and self._fetch_many is not None:
+            keys = [self._key((cell, *grid)) for cell in by_chunk]
+            prefetched = self._fetch_many(keys)
         tasks = [
-            partial(self._fill, out, self._key((cell, *grid)), rows_in_chunk, inner)
+            partial(self._fill, out, self._key((cell, *grid)), rows_in_chunk, inner, prefetched)
             for cell, rows_in_chunk in by_chunk.items()
         ]
         if len(tasks) > 1 and self._spread is not None:
@@ -470,13 +478,51 @@ class ZarrV2RegionReader:
     def _key(self, index: tuple[int, ...]) -> str:
         return self._prefix + self._separator.join(str(value) for value in index)
 
+    def _decode_direct_into(self, payload: bytes, dest: np.ndarray) -> bool:
+        """Zero-copy decode into ``dest`` when ``dest`` matches a full physical chunk."""
+        if self._codec is None:
+            if len(payload) != self._chunk_bytes:
+                raise ValueError(
+                    f"decoded chunk size {len(payload)} does not match expected {self._chunk_bytes}"
+                )
+            memoryview(dest).cast("B")[:] = payload
+            return True
+        if self._codec_id == "blosc":
+            self._codec.decode(payload, out=memoryview(dest).cast("B"))
+            if len(payload) < 16 or int.from_bytes(payload[4:8], "little") != self._chunk_bytes:
+                raise ValueError(
+                    f"blosc chunk header size does not match expected {self._chunk_bytes}"
+                )
+            return True
+        if self._codec_id == "lz4":
+            self._codec.decode(payload, out=memoryview(dest).cast("B"))
+            if len(payload) < 4 or int.from_bytes(payload[:4], "little") != self._chunk_bytes:
+                raise ValueError(
+                    f"lz4 chunk header size does not match expected {self._chunk_bytes}"
+                )
+            return True
+        return False
+
     def _fill(
-        self, out: np.ndarray, key: str, rows: list[tuple[int, int]], inner: tuple[slice, ...]
+        self,
+        out: np.ndarray,
+        key: str,
+        rows: list[tuple[int, int]],
+        inner: tuple[slice, ...],
+        prefetched: dict[str, bytes] | None = None,
     ) -> None:
-        payload = self._fetch(key)
+        payload = prefetched.get(key) if prefetched is not None else self._fetch(key)
         if payload is None:
             for slot, _ in rows:
                 out[slot] = 0
+            return
+        if (
+            self.chunk_shape[0] == 1
+            and len(rows) == 1
+            and inner == self._full_inner
+            and out[rows[0][0]].flags.c_contiguous
+            and self._decode_direct_into(payload, out[rows[0][0]])
+        ):
             return
         decoded = _decode_chunk_bounded(
             self._codec, self._codec_id, payload, self._chunk_bytes

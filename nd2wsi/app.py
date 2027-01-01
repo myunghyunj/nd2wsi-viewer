@@ -787,7 +787,7 @@ class Api:
                     "gui_smoke": self._gui_smoke,
                     "agent_directive": "Use an isolated native Agent window for automation."}
         return {**self._window_session.as_dict(), "enabled": True, "pid": os.getpid(),
-                "new_window_default_role": "agent", "metal_opt_in_supported": sys.platform == "darwin",
+                "new_window_default_role": "agent", "metal_opt_in_supported": False,
                 "open_attempt_id": self._open_attempt_id, "fallback_consumed": self._fallback_consumed,
                 "gui_smoke": self._gui_smoke}
 
@@ -1197,9 +1197,12 @@ class Api:
         """Recent slide files for the entry screen."""
         if self._window_session is not None and self._window_session.role == "agent":
             return {"ok": True, "items": []}
-        from .server import _list_recent_files_safe
+        server_mod = sys.modules.get("nd2wsi.server")
+        if server_mod is not None and hasattr(server_mod, "_list_recent_files_safe"):
+            return {"ok": True, "items": server_mod._list_recent_files_safe()}
+        from .ui_settings import list_recent_files
 
-        return {"ok": True, "items": _list_recent_files_safe()}
+        return {"ok": True, "items": list(list_recent_files(limit=12))}
 
     def _open_registered(self, path: Path, note, frac, *, shadow_correction: bool = False) -> str:
         with self._translucent_lock:

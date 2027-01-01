@@ -65,34 +65,49 @@ def _render_module() -> Any:
 
 
 def encode_image(img: np.ndarray, fmt: str, quality: int = 87) -> bytes:
-    if (
-        fmt in ("jpg", "jpeg")
-        and isinstance(img, np.ndarray)
-        and img.dtype == np.uint8
-        and img.size > 0
-    ):
-        try:
-            import imagecodecs
-
-            jpeg8 = getattr(imagecodecs, "jpeg8_encode", None)
-            if jpeg8 is not None and getattr(
-                getattr(imagecodecs, "JPEG8", None), "available", True
-            ):
-                return bytes(jpeg8(np.ascontiguousarray(img), level=int(quality)))
-        except Exception:
-            pass
-
-    from PIL import Image
-
-    buf = io.BytesIO()
-    pil = Image.fromarray(img)
     if fmt in ("jpg", "jpeg"):
-        pil.save(buf, format="JPEG", quality=quality)
-    elif fmt == "png":
-        pil.save(buf, format="PNG")
-    else:
-        raise ValueError(f"unsupported image format {fmt}")
-    return buf.getvalue()
+        try:
+            from PIL import Image
+
+            buf = io.BytesIO()
+            if isinstance(img, np.ndarray) and img.dtype == np.uint8 and img.ndim == 3 and img.shape[2] == 3:
+                contig = np.ascontiguousarray(img)
+                h, w, _ = contig.shape
+                pil = Image.frombuffer("RGB", (w, h), contig, "raw", "RGB", 0, 1)
+            else:
+                pil = Image.fromarray(img)
+            pil.save(buf, format="JPEG", quality=int(quality))
+            return buf.getvalue()
+        except Exception:
+            if isinstance(img, np.ndarray) and img.dtype == np.uint8 and img.size > 0:
+                import imagecodecs
+
+                jpeg8 = getattr(imagecodecs, "jpeg8_encode", None)
+                if jpeg8 is not None and getattr(
+                    getattr(imagecodecs, "JPEG8", None), "available", True
+                ):
+                    return bytes(jpeg8(np.ascontiguousarray(img), level=int(quality)))
+            raise
+
+    if fmt == "png":
+        if isinstance(img, np.ndarray) and img.dtype == np.uint8 and img.size > 0:
+            try:
+                import imagecodecs
+
+                png_enc = getattr(imagecodecs, "png_encode", None)
+                if png_enc is not None and getattr(
+                    getattr(imagecodecs, "PNG", None), "available", True
+                ):
+                    return bytes(png_enc(np.ascontiguousarray(img), level=1))
+            except Exception:
+                pass
+        from PIL import Image
+
+        buf = io.BytesIO()
+        Image.fromarray(img).save(buf, format="PNG", compress_level=1)
+        return buf.getvalue()
+
+    raise ValueError(f"unsupported image format {fmt}")
 
 
 # --------------------------------------------------------------------------

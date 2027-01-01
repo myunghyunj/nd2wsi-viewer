@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import os
 import sys
-import threading
 import time
 import uuid
 from collections.abc import Callable
@@ -592,24 +591,6 @@ def _window_menu_target_class(appkit):
             if not result.get("ok"):
                 self._api._status = result.get("message", "Could not open an Agent window.")
 
-        def openInMetal_(self, _sender):
-            # evaluate_js must not synchronously wait on AppKit's
-            # main thread. The page resolves the active tab itself.
-            def request():
-                try:
-                    self._window.evaluate_js("window.nd2OpenActiveInMetal?.(); true")
-                except Exception as exc:
-                    self._api._status = f"Could not open in Metal: {exc}"
-            threading.Thread(target=request, daemon=True).start()
-
-        def retryInMetal_(self, _sender):
-            def request():
-                try:
-                    self._window.evaluate_js("window.nd2OpenActiveInMetal?.(true); true")
-                except Exception as exc:
-                    self._api._status = f"Could not retry Metal: {exc}"
-            threading.Thread(target=request, daemon=True).start()
-
     _WINDOW_MENU_TARGET_CLASSES[base] = ND2WSIWindowMenuTarget
     return ND2WSIWindowMenuTarget
 
@@ -649,10 +630,6 @@ def install_window_menu(api, window, *, logger: Callable[[str], None]) -> None:
                     item = file_menu.addItemWithTitle_action_keyEquivalent_(title, action, "n")
                     item.setKeyEquivalentModifierMask_(modifiers)
                     item.setTarget_(target)
-                item = file_menu.addItemWithTitle_action_keyEquivalent_("Open in Metal", "openInMetal:", "")
-                item.setTarget_(target)
-                item = file_menu.addItemWithTitle_action_keyEquivalent_("Retry in Metal", "retryInMetal:", "")
-                item.setTarget_(target)
                 api._window_menu_target = target
             except Exception as exc:
                 logger(f"window menu install failed: {exc!r}")

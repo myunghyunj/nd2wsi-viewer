@@ -509,18 +509,18 @@ def verify_and_finalize_single_file(
 
     total = max(1, len(expected))
     verified = 0
+    seen_keys: set[str] = set()
     with retry_windows_staging_op(lambda: SQLiteStore(staging_path, read_only=True)) as ro:
-        if set(ro.list_keys()) != set(expected):
-            raise RuntimeError("single-file cache entry set mismatch after build")
         for key, payload in ro.iter_entries_by_rowid():
             exp = expected.get(key)
-            if exp is None or (len(payload), hashlib.sha256(payload).digest()) != exp:
+            if key in seen_keys or exp is None or (len(payload), hashlib.sha256(payload).digest()) != exp:
                 raise RuntimeError(f"single-file cache verification failed: {key}")
+            seen_keys.add(key)
             verified += 1
             if on_verify_progress is not None and (verified % 64 == 0 or verified == total):
                 on_verify_progress(min(1.0, verified / total))
-        if verified != len(expected):
-            raise RuntimeError("single-file cache rowid scan count mismatch")
+        if verified != len(expected) or seen_keys != set(expected):
+            raise RuntimeError("single-file cache entry set mismatch after build")
 
     after_fp = quick_fingerprint(source)
     if not fingerprints_match(before_fp, after_fp, allow_mtime_skew=False):

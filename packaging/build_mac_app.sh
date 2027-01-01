@@ -27,24 +27,19 @@ RELEASE_STAGE="$(mktemp -d /private/tmp/nd2wsi-release.XXXXXX)"
 cleanup_release_stage() { rm -rf "$RELEASE_STAGE"; }
 trap cleanup_release_stage EXIT
 
-# limnd2 pulls in optional GUI helpers that import tkinter, so the bundle
-# Python must carry _tkinter or ND2 export dies inside the app. Pick the
-# first interpreter that has it: ND2WSI_BUILD_PYTHON, a uv-managed CPython,
-# then plain python3 (Homebrew's python3 usually lacks _tkinter).
+# Pick the requested build interpreter first (ND2WSI_BUILD_PYTHON), then a
+# uv-managed CPython, then python3. Tk/_tkinter is explicitly excluded from
+# the bundle so Homebrew/uv builds without Tcl/Tk work out of the box.
 pick_python() {
   for cand in "${ND2WSI_BUILD_PYTHON:-}" "$(uv python find 2>/dev/null || true)" python3; do
     [ -n "$cand" ] || continue
-    if "$cand" -c "import _tkinter" >/dev/null 2>&1; then
+    if "$cand" -c "import sys" >/dev/null 2>&1; then
       echo "$cand"; return
     fi
   done
   echo python3
 }
 BASEPY="$(pick_python)"
-if ! "$BASEPY" -c "import _tkinter" >/dev/null 2>&1; then
-  echo "warn: no Python with _tkinter found — ND2 export may not survive bundling"
-  echo "      (install python-tk, or set ND2WSI_BUILD_PYTHON to a tkinter-capable python)"
-fi
 echo "==> build venv ($BASEPY)"
 rm -rf "$BUILD/venv"
 "$BASEPY" -m venv "$BUILD/venv"
@@ -92,8 +87,23 @@ echo "==> pyinstaller"
   --collect-all xsdata_pydantic_basemodel \
   --collect-all webview \
   --collect-all av \
+  --exclude-module tkinter \
+  --exclude-module _tkinter \
+  --exclude-module pytest \
+  --exclude-module _pytest \
+  --exclude-module PIL.ImageMath \
+  --exclude-module scipy.io \
+  --exclude-module scipy.cluster \
+  --exclude-module scipy.odr \
+  --exclude-module scipy.datasets \
+  --exclude-module dask.dataframe \
+  --exclude-module dask.bag \
+  --exclude-module dask.diagnostics \
+  --exclude-module xsdata.cli \
+  --exclude-module xsdata.codegen \
   --distpath "$OUT" --workpath "$BUILD/pyi" --specpath "$BUILD" \
   "$HERE/launch.py"
+"$PY" "$HERE/prune_macos_bundle.py" "$OUT/$APPNAME.app"
 
 echo "==> document types (Finder Open With)"
 "$PY" - "$OUT/$APPNAME.app/Contents/Info.plist" "$REPO/pyproject.toml" "$HERE/macos_bundle_identity.py" << 'PLISTEOF'
@@ -293,8 +303,19 @@ DMGDIR="$RELEASE_STAGE/dmgroot"
 mkdir -p "$DMGDIR"
 ditto --norsrc --noextattr --noqtn "$STAGED_APP" "$DMGDIR/$APPNAME.app"
 ln -s /Applications "$DMGDIR/Applications"
-hdiutil create -volname "$APPNAME" -srcfolder "$DMGDIR" -ov -format UDZO \
-  "$RELEASE_STAGE/$APPNAME.dmg" >/dev/null
+hdiutil_ok=0
+for attempt in 1 2 3; do
+  rm -f "$RELEASE_STAGE/$APPNAME.dmg"
+  if hdiutil create -volname "$APPNAME" -srcfolder "$DMGDIR" -ov -format UDZO \
+    "$RELEASE_STAGE/$APPNAME.dmg" >/dev/null; then
+    hdiutil_ok=1
+    break
+  fi
+  echo "warn: hdiutil create failed on attempt $attempt/3; retrying after sync..." >&2
+  sync
+  sleep $((attempt * 3))
+done
+[ "$hdiutil_ok" -eq 1 ] || { echo "ERROR: hdiutil create failed after 3 attempts" >&2; exit 6; }
 ditto --norsrc --noextattr --noqtn "$RELEASE_STAGE/$APPNAME.dmg" "$OUT/nd2wsi-viewer.dmg"
 
 # Keep the loose app when the requested output directory permits a valid

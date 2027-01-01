@@ -34,8 +34,18 @@ TOP_LEVEL = {f"{APP}.exe", "_internal", "READ-ME.txt"}
 MAX_BUNDLE_FILES = 3200
 # Collected from the build environment, never used by the app at runtime.
 # "testing" packages stay: numpy.testing and zarr.testing can be imported.
-EXCLUDED_MODULES = ("tkinter", "_tkinter", "pytest", "_pytest")
+EXCLUDED_MODULES = (
+    "tkinter", "_tkinter", "pytest", "_pytest", "PIL.ImageMath",
+    "scipy.io", "scipy.cluster", "scipy.odr", "scipy.datasets",
+    "dask.dataframe", "dask.bag", "dask.diagnostics",
+    "xsdata.cli", "xsdata.codegen",
+)
 PRUNED_DIRS = {"tests", "__pycache__"}
+PRUNED_SUBTREES = (
+    "scipy/io", "scipy/cluster", "scipy/odr", "scipy/datasets",
+    "dask/dataframe", "dask/bag", "dask/diagnostics",
+    "xsdata/cli", "xsdata/codegen",
+)
 SHIPPED_EXTRAS = ("app", "legacy", "nd2export", "sdpc", "svs")
 # The PyInstaller bootloader and runtime hooks are inside the executable.
 SHIPPED_BUILD_TOOLS = ("pyinstaller", "pyinstaller-hooks-contrib")
@@ -134,9 +144,18 @@ def source_provenance(source_manifest: Path | None) -> dict:
 
 
 def prune_bundle(internal: Path) -> int:
-    """Remove test suites and bytecode caches; return how many files went."""
+    """Remove test suites, bytecode caches, and unused subpackages; return how many files went."""
     root = internal.resolve(strict=True)
     removed = 0
+    for rel in PRUNED_SUBTREES:
+        path = root / rel
+        if path.is_symlink() or getattr(path, "is_junction", lambda: False)():
+            raise RuntimeError(f"Refusing to prune a linked folder: {path}")
+        if path.exists():
+            if not path.resolve().is_relative_to(root):
+                raise RuntimeError(f"Refusing to prune a linked folder: {path}")
+            removed += sum(1 for item in path.rglob("*") if item.is_file())
+            shutil.rmtree(path)
     for current, dirs, _files in os.walk(root):
         for name in [name for name in dirs if name in PRUNED_DIRS]:
             path = Path(current, name)

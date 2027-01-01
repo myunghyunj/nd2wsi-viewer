@@ -592,13 +592,14 @@ assert.ok(!read('translucent.html').includes('materials-v1.css'));
 # 2.6.7 pywebview file-type filter fix, 2.6.9 pre-1607 Windows 10 system-DPI
 # scale fallback, 2.6.10 live LUT sync, backdrop snapshot, and paint gate, and
 # 2.6.11 AstroMapper aspect guard, query-length cap, display-loop cursor,
-# pointer-capture safety, and hidden-window teardown; existing opacity, locking
-# and window geometry are covered by tracing tests.
+# pointer-capture safety, and hidden-window teardown, and 2.7.0 Retina tile
+# cache/promotion (maxImageCacheCount: 400, maxTilesPerFrame: 16); existing
+# opacity, locking and window geometry are covered by tracing tests.
 TRACING_BASELINES = {
     "official": {
         "translucent.html": "4abe2b84b3e9ca060d51cab5a40bc655fb6836a93c75fa2b4a997f798815f237",
         "translucent-v1.css": "682a0bfe03429c544d93da6a16fe73fc381aa526878828170e3c6d852d889957",
-        "translucent-v1.js": "cce280c3a839d3f447899b9c6c9b2f1893e1c0d7720927924f3e29e4ebe90e32",
+        "translucent-v1.js": "dfde8e2abde02c77e819386432f730fe92160c3b6b09902f7a96f7625961eb1b",
         "../translucent_window.py": "07431e3155eb9daa3d951cbefa9fc85d27e156f5aef30a55e6037d184210f1d8",
     },
     "SLACS-module": {

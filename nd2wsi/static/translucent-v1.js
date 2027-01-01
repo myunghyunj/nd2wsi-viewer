@@ -431,7 +431,7 @@
       animationTime: .15, springStiffness: 12, zoomPerScroll: 1.2,
       minZoomImageRatio: .05, maxZoomPixelRatio: maxZoomRatio,
       visibilityRatio: 0, constrainDuringPan: false,
-      imageSmoothingEnabled: true, imageLoaderLimit: 6, maxTilesPerFrame: 6, maxImageCacheCount: 120,
+      imageSmoothingEnabled: true, imageLoaderLimit: 6, maxTilesPerFrame: 16, maxImageCacheCount: 400,
       gestureSettingsMouse: { clickToZoom: false, dblClickToZoom: false, scrollToZoom: false },
       gestureSettingsTouch: { pinchToZoom: true, flickEnabled: false, clickToZoom: false, dblClickToZoom: false },
     });

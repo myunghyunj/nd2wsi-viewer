@@ -310,34 +310,53 @@ def test_raw_chunk_cache_invalidates_on_sqlite_store_and_zarr_mutation(tmp_path:
     assert tuple(d2[0, 0]) == (0, 0, 255)
 
 
-def test_encode_image_uses_imagecodecs_jpeg8_and_falls_back_to_pil(
+def test_encode_image_uses_fast_simd_jpeg_and_png_with_clean_fallbacks(
     monkeypatch: pytest.MonkeyPatch,
 ):
     import imagecodecs
 
-    calls: list[int] = []
-    real_jpeg8 = imagecodecs.jpeg8_encode
-
-    def spy_jpeg8(arr, *, level=None, **kw):
-        calls.append(level)
-        return real_jpeg8(arr, level=level, **kw)
-
-    monkeypatch.setattr(imagecodecs, "jpeg8_encode", spy_jpeg8)
     rgb = np.zeros((48, 64, 3), dtype=np.uint8)
     rgb[:, :32, 1] = 220
     # Pass a non-contiguous slice to ensure contiguity handling
     sliced = rgb[:, ::2, :]
     assert not sliced.flags.c_contiguous
     jpg_bytes = render.encode_image(sliced, "jpg", quality=91)
-    assert calls == [91]
     decoded = Image.open(io.BytesIO(jpg_bytes))
     assert decoded.size == (32, 48) and decoded.mode == "RGB"
 
-    # Simulate imagecodecs unavailable -> PIL fallback still works cleanly
-    monkeypatch.setattr(imagecodecs, "jpeg8_encode", None)
-    fallback_bytes = render.encode_image(sliced, "jpeg", quality=85)
-    decoded_fb = Image.open(io.BytesIO(fallback_bytes))
+    # Simulate PIL.Image.frombuffer unavailable -> imagecodecs.jpeg8_encode fallback works cleanly
+    jpeg8_calls: list[int] = []
+    real_jpeg8 = imagecodecs.jpeg8_encode
+
+    def spy_jpeg8(arr, *, level=None, **kw):
+        jpeg8_calls.append(level)
+        return real_jpeg8(arr, level=level, **kw)
+
+    real_frombuffer = Image.frombuffer
+    monkeypatch.setattr(imagecodecs, "jpeg8_encode", spy_jpeg8)
+    monkeypatch.setattr(Image, "frombuffer", lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("force fallback")))
+    fallback_jpg = render.encode_image(sliced, "jpeg", quality=85)
+    monkeypatch.setattr(Image, "frombuffer", real_frombuffer)
+    assert jpeg8_calls == [85]
+    decoded_fb = Image.open(io.BytesIO(fallback_jpg))
     assert decoded_fb.size == (32, 48) and decoded_fb.mode == "RGB"
+
+    # PNG uses imagecodecs.png_encode(level=1) and falls back cleanly to PIL
+    png_calls: list[int] = []
+    real_png = imagecodecs.png_encode
+
+    def spy_png(arr, *, level=None, **kw):
+        png_calls.append(level)
+        return real_png(arr, level=level, **kw)
+
+    monkeypatch.setattr(imagecodecs, "png_encode", spy_png)
+    png_bytes = render.encode_image(sliced, "png")
+    assert png_calls == [1]
+    np.testing.assert_array_equal(np.asarray(Image.open(io.BytesIO(png_bytes))), sliced)
+
+    monkeypatch.setattr(imagecodecs, "png_encode", None)
+    png_fb = render.encode_image(sliced, "png")
+    np.testing.assert_array_equal(np.asarray(Image.open(io.BytesIO(png_fb))), sliced)
 
 
 def test_nd2_level0_coalesces_os_stat_within_ttl_window(

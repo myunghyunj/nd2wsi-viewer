@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.11"
 resolution-markers = [
     "python_full_version >= '3.13'",
@@ -544,7 +544,7 @@ legacy = [
 
 [[package]]
 name = "nd2wsi-viewer"
-version = "2.6.20"
+version = "2.7.0"
 source = { editable = "." }
 dependencies = [
     { name = "dask", extra = ["array"] },
