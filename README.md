@@ -20,9 +20,9 @@
 
 ## Recent updates
 
+- **[Custom max zoom limit, full-chroma native tiles, and Enhance 2× toggle (2.8.0)](docs/release-notes-2.8.0.md).** Click the status-bar **Zoom** readout to set and save a maximum zoom ceiling (`100–800 %`, with `400 %` / `600 %` / `800 %` presets), serve finest-level JPEG tiles with full `4:4:4` chroma so red and blue channels stay crisp at high magnification, and add a display-only **Enhance 2×** diamond toggle (`✦`, off by default) in the bottom-right zoom controls while keeping raw pixel probes, Astromap measurements, and exports unchanged.
 - **[Faster rendering, smoother navigation, and leaner bundles (2.7.0)](docs/release-notes-2.7.0.md).** Speed up 8/16-bit histograms and Auto-contrast ~40×, accelerate SIMD JPEG/PNG tile encoding and per-channel Zarr/SQLite chunk reads, eliminate blank flashes on LUT and plane changes with a stage backdrop, stop background pixel probes when Pixel Inspector is hidden, remove unused macOS Metal menu items, and trim packaged app size across macOS and Windows.
 - **[Digital zoom parity on 2D slides (2.6.20)](docs/release-notes-2.6.20.md).** Allow 2D slides and stitched ND2 scans to zoom up to 4 screen pixels per image pixel across Retina macOS and Windows displays, lifting the Retina Mac zoom ceiling without excessive super-zoom while keeping 8× magnification for single-field plates.
-- **[Dependency and installer checks (2.6.19)](docs/release-notes-2.6.19.md).** This maintenance release updates Numcodecs to 0.16.6 and checks the macOS app identity and Windows upgrade path for each edition.
 
 <p align="center">
   <img src="docs/overview-sdpc.png" alt="Brightfield SVS slide with Slide Info in the light appearance" width="50%"><img src="docs/overview-nd2.png" alt="Fluorescence ND2 image with Channels &amp; LUTs in the dark appearance" width="50%">
@@ -32,8 +32,8 @@
 
 | Platform | Download | Requirements |
 | --- | --- | --- |
-| macOS (2.7.0) | [DMG](https://github.com/myunghyunj/nd2wsi-viewer/releases/download/v2.7.0/nd2wsi-viewer-2.7.0-macos-arm64.dmg) | Apple silicon · macOS 14 or later |
-| Windows (2.7.0) | [Installer](https://github.com/myunghyunj/nd2wsi-viewer/releases/download/v2.7.0/nd2wsi-viewer-2.7.0-windows-x64-setup.exe) · [Portable ZIP](https://github.com/myunghyunj/nd2wsi-viewer/releases/download/v2.7.0/nd2wsi-viewer-2.7.0-windows-x64.zip) | Windows 11 (x64, or ARM64 via x64 emulation) · WebView2 |
+| macOS (2.8.0) | [DMG](https://github.com/myunghyunj/nd2wsi-viewer/releases/download/v2.8.0/nd2wsi-viewer-2.8.0-macos-arm64.dmg) | Apple silicon · macOS 14 or later |
+| Windows (2.8.0) | [Installer](https://github.com/myunghyunj/nd2wsi-viewer/releases/download/v2.8.0/nd2wsi-viewer-2.8.0-windows-x64-setup.exe) · [Portable ZIP](https://github.com/myunghyunj/nd2wsi-viewer/releases/download/v2.8.0/nd2wsi-viewer-2.8.0-windows-x64.zip) | Windows 11 (x64, or ARM64 via x64 emulation) · WebView2 |
 
 On macOS, drag the app into **Applications**; on first launch, choose **System Settings → Privacy & Security → Open Anyway** once (ad-hoc signed; use **Check for Updates…** from an installed copy or download the DMG manually). On Windows, close the viewer and open **Installer**. Choose **Install**, **Upgrade** or **Reinstall** as offered. Choose **Remove** to open the uninstall confirmation. For a portable copy, extract the entire **Portable ZIP** keeping `_internal` beside `nd2wsi-viewer.exe`, and allow the SmartScreen unsigned-publisher prompt if shown (verify against the accompanying `.sha256` checksum). See the [installation guide](docs/user-guide.md#get-started).
 

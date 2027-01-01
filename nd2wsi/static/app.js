@@ -115,6 +115,8 @@ const state = {
   },
   tileRefreshGate: null,
   navRefreshPending: false,
+  enhance2x: false,
+  maxZoomPct: null,
 };
 // Expose the viewer state handle for same-origin native shell/smoke checks
 // without relying on CSP-disallowed `contentWindow.eval(...)`.
@@ -536,8 +538,10 @@ async function init() {
   wireDragForward();
   buildChannelPanel();
   buildLevelLamps();
+  hydrateMaxZoomSetting();
   buildViewer();
   wireAnnotationPointer();
+  wireZoomMaxPopover();
   wireAstromapKeys();
   wireShellToolState();
   buildPlate();
@@ -1301,6 +1305,7 @@ function plateGroupKey() {
 
 function tileQuery() {
   const q = appendFrameParams(renderParams(new URLSearchParams()), backingFrameParams());
+  if (state.enhance2x) q.set("enhance", "2x");
   const s = q.toString();
   return s ? "?" + s : "";
 }
@@ -1448,8 +1453,11 @@ function buildViewer() {
     minZoomImageRatio: 0.7,
     // Modest digital zoom in CSS pixels regardless of display DPR, so Retina
     // macOS displays reach the same 4 screen px per image px magnification as
-    // 1x Windows displays (plates retain 8x for single camera fields).
-    maxZoomPixelRatio: state.info.kind === "plate" ? 8 : 4,
+    // 1x Windows displays (plates retain 8x for single camera fields), unless
+    // the user configured an explicit device-zoom ceiling (100..800 %).
+    maxZoomPixelRatio: Number.isFinite(state.maxZoomPct) && state.maxZoomPct >= 100 && state.maxZoomPct <= 800
+      ? (state.maxZoomPct / 100) / (window.devicePixelRatio || 1)
+      : (state.info.kind === "plate" ? 8 : 4),
     imageSmoothingEnabled: true,
     crossOriginPolicy: false,
     drawer: "canvas",
@@ -1585,6 +1593,219 @@ function buildViewer() {
   $("zoom-in").onclick = () => viewer.viewport.zoomBy(1.6).applyConstraints();
   $("zoom-out").onclick = () => viewer.viewport.zoomBy(1 / 1.6).applyConstraints();
   $("zoom-fit").onclick = () => viewer.viewport.goHome();
+  $("zoom-enhance").onclick = () => {
+    state.enhance2x = !state.enhance2x;
+    const btn = $("zoom-enhance");
+    btn.classList?.toggle?.("active", state.enhance2x);
+    btn.setAttribute?.("aria-pressed", String(state.enhance2x));
+    btn.title = state.enhance2x
+      ? "Enhance 2×: On (display-only optical sharpening)"
+      : "Enhance 2× (display-only optical sharpening)";
+    if (typeof refreshTiles === "function" && (!state.plate || state.plate.focus !== null)) {
+      refreshTiles(false, { force: true });
+    }
+    if (typeof showToast === "function") {
+      showToast(state.enhance2x ? "Enhance 2× on (display only)" : "Enhance 2× off");
+    }
+  };
+}
+
+const MIN_MAX_ZOOM_PCT = 100;
+const MAX_MAX_ZOOM_PCT = 800;
+
+function parseMaxZoomPct(raw) {
+  if (raw === null || raw === undefined || raw === "") return null;
+  const num = typeof raw === "number" ? raw : Number(String(raw).trim());
+  if (!Number.isFinite(num)) return null;
+  const rounded = Math.round(num);
+  if (rounded < MIN_MAX_ZOOM_PCT || rounded > MAX_MAX_ZOOM_PCT) return null;
+  return rounded;
+}
+
+function defaultDisplayedMaxZoomPct() {
+  const baseRatio = state.info?.kind === "plate" ? 8 : 4;
+  const dpr = (typeof window !== "undefined" && window.devicePixelRatio) || 1;
+  return Math.max(MIN_MAX_ZOOM_PCT, Math.min(MAX_MAX_ZOOM_PCT, Math.round(baseRatio * dpr * 100)));
+}
+
+function effectiveDisplayedMaxZoomPct() {
+  return parseMaxZoomPct(state.maxZoomPct) ?? defaultDisplayedMaxZoomPct();
+}
+
+function hydrateMaxZoomSetting() {
+  try {
+    const cached = typeof localStorage !== "undefined" ? localStorage.getItem("nd2wsi.maxZoomPct") : null;
+    const parsed = parseMaxZoomPct(cached);
+    if (parsed !== null) state.maxZoomPct = parsed;
+  } catch (_) { /* private mode */ }
+}
+
+function syncZoomMaxUi() {
+  const cell = $("zoom-cell");
+  const pop = $("zoom-max-popover");
+  const input = $("zoom-max-input");
+  const err = $("zoom-max-error");
+  const activePct = effectiveDisplayedMaxZoomPct();
+  const isCustom = parseMaxZoomPct(state.maxZoomPct) !== null && activePct !== defaultDisplayedMaxZoomPct();
+  if (cell) {
+    if (isCustom) cell.setAttribute?.("data-custom-max", "true");
+    else cell.removeAttribute?.("data-custom-max");
+    cell.title = `Maximum zoom: ${activePct} % · click to change`;
+  }
+  if (pop && typeof pop.querySelectorAll === "function") {
+    pop.querySelectorAll(".zoom-max-preset").forEach((btn) => {
+      const match = Number(btn.getAttribute("data-max-zoom")) === activePct;
+      btn.classList?.toggle?.("active", match);
+      btn.setAttribute?.("aria-pressed", String(match));
+    });
+  }
+  if (input && (typeof document === "undefined" || document.activeElement !== input)) {
+    input.value = String(activePct);
+  }
+  if (err) {
+    err.hidden = true;
+    err.textContent = "";
+  }
+}
+
+function applyMaxZoomLimit(pct, { persist = true, toast = false } = {}) {
+  const valid = parseMaxZoomPct(pct);
+  if (valid === null) return false;
+  state.maxZoomPct = valid;
+  const vp = state.viewer?.viewport;
+  if (vp) {
+    const dpr = (typeof window !== "undefined" && window.devicePixelRatio) || 1;
+    const ratio = (valid / 100) / dpr;
+    vp.maxZoomPixelRatio = ratio;
+    if (vp.defaultOptions) vp.defaultOptions.maxZoomPixelRatio = ratio;
+    if (typeof vp.applyConstraints === "function") vp.applyConstraints();
+  }
+  syncZoomMaxUi();
+  if (persist) {
+    try {
+      if (typeof localStorage !== "undefined") localStorage.setItem("nd2wsi.maxZoomPct", String(valid));
+    } catch (_) { /* ignore */ }
+    if (typeof fetch === "function") {
+      fetch(uiSettingsEndpoint(), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ panels: { zoom: { maxZoomPct: valid } } }),
+      }).catch(() => {});
+    }
+  }
+  if (toast && typeof showToast === "function") {
+    showToast(`Max zoom set to ${valid} %`);
+  }
+  return true;
+}
+
+function setZoomMaxPopoverOpen(open) {
+  const cell = $("zoom-cell");
+  const pop = $("zoom-max-popover");
+  if (!cell || !pop) return false;
+  const show = Boolean(open) && !state.quitPreparing && !state.sceneSwitching;
+  pop.hidden = !show;
+  cell.setAttribute?.("aria-expanded", String(show));
+  if (show) {
+    syncZoomMaxUi();
+    const input = $("zoom-max-input");
+    if (input) input.value = String(effectiveDisplayedMaxZoomPct());
+    if (typeof cell.getBoundingClientRect === "function") {
+      const r = cell.getBoundingClientRect();
+      const vw = (typeof window !== "undefined" && window.innerWidth) ? window.innerWidth : 1024;
+      const vh = (typeof window !== "undefined" && window.innerHeight) ? window.innerHeight : 768;
+      const width = pop.offsetWidth || 228;
+      pop.style.left = Math.max(8, Math.min(vw - width - 8, r.left)) + "px";
+      pop.style.bottom = Math.max(8, vh - r.top + 6) + "px";
+    }
+    input?.focus?.({ preventScroll: true });
+    input?.select?.();
+  }
+  return show;
+}
+
+function wireZoomMaxPopover() {
+  const cell = $("zoom-cell");
+  const pop = $("zoom-max-popover");
+  const form = $("zoom-max-form");
+  const input = $("zoom-max-input");
+  const err = $("zoom-max-error");
+  if (!cell || !pop) return;
+  let userEdited = false;
+  syncZoomMaxUi();
+
+  if (typeof fetch === "function") {
+    fetch(uiSettingsEndpoint(), { cache: "no-store" })
+      .then((res) => (res && res.ok && typeof res.json === "function" ? res.json() : null))
+      .then((data) => {
+        if (userEdited || !data) return;
+        const root = data.settings && typeof data.settings === "object" ? data.settings : data;
+        const saved = parseMaxZoomPct(root?.panels?.zoom?.maxZoomPct);
+        if (saved !== null) {
+          try {
+            if (typeof localStorage !== "undefined") localStorage.setItem("nd2wsi.maxZoomPct", String(saved));
+          } catch (_) { /* ignore */ }
+          applyMaxZoomLimit(saved, { persist: false, toast: false });
+        }
+      })
+      .catch(() => {});
+  }
+
+  cell.onclick = (ev) => {
+    ev?.stopPropagation?.();
+    setZoomMaxPopoverOpen(pop.hidden);
+  };
+
+  if (typeof pop.querySelectorAll === "function") {
+    pop.querySelectorAll(".zoom-max-preset").forEach((btn) => {
+      btn.addEventListener?.("click", (ev) => {
+        ev?.stopPropagation?.();
+        userEdited = true;
+        const target = Number(btn.getAttribute("data-max-zoom"));
+        if (applyMaxZoomLimit(target, { persist: true, toast: true })) {
+          setZoomMaxPopoverOpen(false);
+          cell.focus?.({ preventScroll: true });
+        }
+      });
+    });
+  }
+
+  if (form) {
+    form.onsubmit = (ev) => {
+      ev?.preventDefault?.();
+      const parsed = parseMaxZoomPct(input?.value);
+      if (parsed === null) {
+        if (err) {
+          err.textContent = `Enter a number between ${MIN_MAX_ZOOM_PCT} and ${MAX_MAX_ZOOM_PCT} %.`;
+          err.hidden = false;
+        }
+        input?.focus?.({ preventScroll: true });
+        return;
+      }
+      userEdited = true;
+      applyMaxZoomLimit(parsed, { persist: true, toast: true });
+      setZoomMaxPopoverOpen(false);
+      cell.focus?.({ preventScroll: true });
+    };
+  }
+
+  document.addEventListener?.("pointerdown", (ev) => {
+    if (!pop.hidden && !cell.contains?.(ev.target) && !pop.contains?.(ev.target)) {
+      setZoomMaxPopoverOpen(false);
+    }
+  });
+  window.addEventListener?.("keydown", (ev) => {
+    if (ev.defaultPrevented) return;
+    if (ev.key === "Escape" && !pop.hidden) {
+      ev.preventDefault();
+      ev.stopImmediatePropagation?.();
+      ev.stopPropagation?.();
+      setZoomMaxPopoverOpen(false);
+      cell.focus?.({ preventScroll: true });
+    }
+  }, true);
+  window.addEventListener?.("resize", () => { if (!pop.hidden) setZoomMaxPopoverOpen(true); });
+  window.addEventListener?.("blur", () => { if (!pop.hidden) setZoomMaxPopoverOpen(false); });
 }
 
 function reopenPreservingView(preservePose = false) {
@@ -7081,7 +7302,7 @@ function setPlateFocus(p) {
   postSpatialReadiness();
 }
 
-const NATIVE_GESTURE_EXCLUSIONS = "#time-line, #plate-strip, #plate-back, .mac-window, #plate-view-menu, #scene-picker-menu, #shortcuts-modal, .swatch-popover, #ann-editor, #ann-recovery, #z-slider, #plate-transpose, #zoom-cluster";
+const NATIVE_GESTURE_EXCLUSIONS = "#time-line, #plate-strip, #plate-back, .mac-window, #plate-view-menu, #scene-picker-menu, #shortcuts-modal, .swatch-popover, #ann-editor, #ann-recovery, #z-slider, #plate-transpose, #zoom-cluster, #zoom-max-popover";
 
 function wireNativeGestureScope() {
   let pending = false;

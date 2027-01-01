@@ -756,6 +756,128 @@ def composite(
     return dense.astype(np.uint8)
 
 
+_BRIGHTFIELD_LABELS = frozenset({"BF", "BRIGHTFIELD", "DIC", "TD", "TRANS", "PH", "PHASE"})
+
+
+def _blur_060(plane: np.ndarray) -> np.ndarray:
+    """Separable [0.18, 0.64, 0.18] float32 Gaussian filter (sigma = 0.60 px)."""
+    padded = np.pad(plane, ((1, 1), (1, 1)), mode="edge")
+    horiz = np.float32(0.18) * padded[:, :-2] + np.float32(0.64) * padded[:, 1:-1] + np.float32(0.18) * padded[:, 2:]
+    return np.float32(0.18) * horiz[:-2, :] + np.float32(0.64) * horiz[1:-1, :] + np.float32(0.18) * horiz[2:, :]
+
+
+def _blur_psf(plane: np.ndarray) -> np.ndarray:
+    """Two-pass separable filter with combined sigma = sqrt(0.36 + 0.36) = 0.8485 px."""
+    return _blur_060(_blur_060(plane))
+
+
+def _read_cached_tile_with_halo(
+    root: Any,
+    attrs: dict[str, Any],
+    level_path: str,
+    tile: int,
+    lw: int,
+    lh: int,
+    tx: int,
+    ty: int,
+    x: int,
+    y: int,
+    w: int,
+    h: int,
+    halo: int,
+    channels: list[int],
+) -> tuple[np.ndarray, int, int]:
+    """Assemble ``(C, h_pad, w_pad)`` across chunk-aligned cached tiles for seamless halo filtering."""
+    x0 = max(0, x - halo)
+    y0 = max(0, y - halo)
+    x1 = min(lw, x + w + halo)
+    y1 = min(lh, y + h + halo)
+    tx_min, tx_max = x0 // tile, (x1 - 1) // tile
+    ty_min, ty_max = y0 // tile, (y1 - 1) // tile
+
+    center = _read_cached_tile_region(
+        root, attrs, level_path, tx, ty, x, y, w, h, channels=channels
+    )
+    if tx_min == tx_max and ty_min == ty_max and x0 == x and y0 == y and (x1 - x0) == w and (y1 - y0) == h:
+        return center, 0, 0
+
+    out = np.zeros((center.shape[0], y1 - y0, x1 - x0), dtype=center.dtype)
+    for nty in range(ty_min, ty_max + 1):
+        ny = nty * tile
+        nh = min(tile, lh - ny)
+        for ntx in range(tx_min, tx_max + 1):
+            nx = ntx * tile
+            nw = min(tile, lw - nx)
+            sub = (
+                center
+                if (ntx == tx and nty == ty)
+                else _read_cached_tile_region(
+                    root, attrs, level_path, ntx, nty, nx, ny, nw, nh, channels=channels
+                )
+            )
+            ix0, iy0 = max(x0, nx), max(y0, ny)
+            ix1, iy1 = min(x1, nx + nw), min(y1, ny + nh)
+            if ix1 > ix0 and iy1 > iy0:
+                out[:, iy0 - y0 : iy1 - y0, ix0 - x0 : ix1 - x0] = sub[
+                    :, iy0 - ny : iy1 - ny, ix0 - nx : ix1 - nx
+                ]
+    return out, x - x0, y - y0
+
+
+def _deconvolve_fluorescence_channels(
+    raw_pad: np.ndarray,
+    attrs: dict[str, Any],
+    channels: list[int],
+    windows: list[tuple[float, float]],
+) -> np.ndarray:
+    """Sub-diffraction shot-noise suppression + 4-iteration damped linear-photon RL restoration."""
+    omero_chs = (attrs.get("omero") or {}).get("channels") or []
+    out = raw_pad.astype(np.float32, copy=True)
+    pedestal = np.float32(0.03)
+    eps = np.float32(1e-4)
+    for ci in channels:
+        if not (0 <= ci < out.shape[0]):
+            continue
+        lo, hi = windows[ci]
+        span = np.float32(max(float(hi - lo), 1.0))
+        lo_f = np.float32(lo)
+        label = str(omero_chs[ci].get("label") or "").strip().upper() if ci < len(omero_chs) else ""
+        plane = out[ci]
+        if not np.isfinite(plane).all():
+            plane = np.nan_to_num(plane, nan=float(lo), posinf=float(hi), neginf=float(lo))
+        if label in _BRIGHTFIELD_LABELS:
+            lin = (plane - lo_f) / span
+            out[ci] = _blur_060(lin) * span + lo_f
+            continue
+
+        lin = np.maximum(plane - lo_f, np.float32(0.0)) / span
+        denoised = _blur_060(lin)
+        smooth_env = _blur_psf(denoised)
+        snr_gate = np.clip(
+            (smooth_env - np.float32(0.032)) * np.float32(1.0 / 0.085),
+            np.float32(0.0),
+            np.float32(1.0),
+        )
+        obs = denoised + pedestal
+        est = obs
+        for _ in range(4):
+            reblur = _blur_psf(est) + eps
+            est = est * _blur_psf(obs / reblur)
+        rl = np.maximum(est - pedestal, np.float32(0.0))
+        restored = denoised + snr_gate * (rl - denoised)
+        out[ci] = restored * span + lo_f
+    return out
+
+
+def _encode_full_chroma(img: np.ndarray, fmt: str, quality: int = 90) -> bytes:
+    if fmt in ("jpg", "jpeg"):
+        try:
+            return encode_image(img, fmt, quality, subsampling=0)
+        except TypeError:
+            return encode_image(img, fmt)
+    return encode_image(img, fmt)
+
+
 def render_tile(
     root: Any,
     attrs: dict[str, Any],
@@ -766,22 +888,57 @@ def render_tile(
     fmt: str = "jpg",
     win: str | None = None,
     col: str | Sequence[str | None] | None = None,
+    *,
+    enhance: str | None = None,
 ) -> bytes:
     meta = attrs["nd2wsi"]
     tile = int(meta["tile"])
-    lv = level_entry(meta["levels"], level)
+    levels = meta["levels"]
+    lv = level_entry(levels, level)
     lw, lh = lv["width"], lv["height"]
     x, y = tx * tile, ty * tile
     if x >= lw or y >= lh or tx < 0 or ty < 0:
         raise KeyError("tile out of range")
     w, h = min(tile, lw - x), min(tile, lh - y)
+    is_finest = bool(levels) and str(lv["path"]) == str(levels[0]["path"])
+
+    windows, colors = display_params(attrs, col=col)
+    windows, gammas = parse_windows(win, windows)
+    is_rgb = bool(meta.get("rgb"))
+    white_is_zero = bool(meta.get("white_is_zero", False))
+
+    if enhance == "2x" and is_finest:
+        from PIL import Image, ImageFilter
+
+        halo = 8
+        raw_pad, pad_left, pad_top = _read_cached_tile_with_halo(
+            root, attrs, lv["path"], tile, lw, lh, tx, ty, x, y, w, h, halo, channels
+        )
+        if not is_rgb and not white_is_zero:
+            proc_pad = _deconvolve_fluorescence_channels(raw_pad, attrs, channels, windows)
+            unsharp = ImageFilter.UnsharpMask(radius=0.9, percent=60, threshold=4)
+        else:
+            proc_pad = raw_pad
+            unsharp = ImageFilter.UnsharpMask(radius=0.85, percent=45, threshold=5)
+
+        rgb_pad = composite(
+            proc_pad, channels, windows, colors, is_rgb, gammas, white_is_zero=white_is_zero
+        )
+        ph, pw = rgb_pad.shape[:2]
+        im_up = Image.fromarray(rgb_pad, mode="RGB").resize(
+            (pw * 2, ph * 2), Image.Resampling.BICUBIC
+        ).filter(unsharp)
+        cx0, cy0 = pad_left * 2, pad_top * 2
+        img = np.asarray(im_up.crop((cx0, cy0, cx0 + w * 2, cy0 + h * 2)), dtype=np.uint8)
+        return _encode_full_chroma(img, fmt, quality=91)
+
     region = _read_cached_tile_region(
         root, attrs, lv["path"], tx, ty, x, y, w, h, channels=channels
     )
-    windows, colors = display_params(attrs, col=col)
-    windows, gammas = parse_windows(win, windows)
-    img = composite(region, channels, windows, colors, meta["rgb"], gammas,
-                    white_is_zero=meta.get("white_is_zero", False))
+    img = composite(region, channels, windows, colors, is_rgb, gammas,
+                    white_is_zero=white_is_zero)
+    if is_finest:
+        return _encode_full_chroma(img, fmt, quality=90)
     return encode_image(img, fmt)
 
 

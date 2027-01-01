@@ -64,7 +64,13 @@ def _render_module() -> Any:
 # --------------------------------------------------------------------------
 
 
-def encode_image(img: np.ndarray, fmt: str, quality: int = 87) -> bytes:
+def encode_image(
+    img: np.ndarray,
+    fmt: str,
+    quality: int = 87,
+    *,
+    subsampling: int | None = None,
+) -> bytes:
     if fmt in ("jpg", "jpeg"):
         try:
             from PIL import Image
@@ -76,7 +82,10 @@ def encode_image(img: np.ndarray, fmt: str, quality: int = 87) -> bytes:
                 pil = Image.frombuffer("RGB", (w, h), contig, "raw", "RGB", 0, 1)
             else:
                 pil = Image.fromarray(img)
-            pil.save(buf, format="JPEG", quality=int(quality))
+            save_kw: dict[str, Any] = {"format": "JPEG", "quality": int(quality)}
+            if subsampling is not None:
+                save_kw["subsampling"] = int(subsampling)
+            pil.save(buf, **save_kw)
             return buf.getvalue()
         except Exception:
             if isinstance(img, np.ndarray) and img.dtype == np.uint8 and img.size > 0:
@@ -86,7 +95,13 @@ def encode_image(img: np.ndarray, fmt: str, quality: int = 87) -> bytes:
                 if jpeg8 is not None and getattr(
                     getattr(imagecodecs, "JPEG8", None), "available", True
                 ):
-                    return bytes(jpeg8(np.ascontiguousarray(img), level=int(quality)))
+                    contig = np.ascontiguousarray(img)
+                    if subsampling == 0:
+                        try:
+                            return bytes(jpeg8(contig, level=int(quality), subsampling="444"))
+                        except TypeError:
+                            pass
+                    return bytes(jpeg8(contig, level=int(quality)))
             raise
 
     if fmt == "png":

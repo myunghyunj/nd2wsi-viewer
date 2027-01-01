@@ -1643,6 +1643,10 @@ def make_handler(
                 return self._error(400, str(e))
             win = (q.get("win") or [None])[0]
             col = (q.get("col") or [None])[0]
+            raw_enhance = (q.get("enhance") or [None])[0]
+            if raw_enhance not in (None, "", "off", "2x"):
+                return self._error(400, "enhance must be 'off' or '2x'")
+            enhance = "2x" if raw_enhance == "2x" else None
             try:
                 frame = _frame_args(st, q)
             except ValueError as e:
@@ -1650,7 +1654,7 @@ def make_handler(
             root = st.plate.root_for(*frame) if frame is not None else st.root
             try:
                 body = _render_tile_compat(
-                    root, st.attrs, level, tx, ty, channels, fmt, win, col
+                    root, st.attrs, level, tx, ty, channels, fmt, win, col, enhance=enhance
                 )
             except KeyError as e:
                 return self._error(404, str(e))

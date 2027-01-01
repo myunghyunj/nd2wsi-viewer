@@ -14,7 +14,7 @@ SURFACES = {
     "style.css": {
         "bar": ["#toolbar", "#statusbar", "#time-line", "#plate-strip"],
         "panel": [".mac-window"],
-        "popover": ["#ann-editor", "#plate-view-menu", "#ann-recovery", "#save-status-tooltip"],
+        "popover": ["#ann-editor", "#plate-view-menu", "#ann-recovery", "#save-status-tooltip", "#zoom-max-popover"],
         "hud": ["#pixel-hud", "#landmark-hint", "#zoom-cluster", "#plate-transpose",
                 ".site .pill", "#z-label", "#plate-back", ".scale-opt .tag"],
         "toast": ["#toast"],

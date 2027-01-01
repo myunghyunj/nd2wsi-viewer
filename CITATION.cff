@@ -6,7 +6,7 @@ abstract: "Local whole-slide and confocal microscopy viewer for Nikon ND2, Zeiss
 authors:
   - family-names: "Jeong"
     given-names: "Myunghyun"
-version: 2.7.0
+version: 2.8.0
 date-released: '2027-01-01'
 license: MIT
 repository-code: "https://github.com/myunghyunj/nd2wsi-viewer"

@@ -618,10 +618,26 @@ input.dim:focus { box-shadow: inset 0 0.5px 1px rgba(0,0,0,.4), 0 0 0 2.5px rgba
 }
 .zc-btn {
   width: 32px; height: 30px; border: 0; background: transparent;
+  display: inline-flex; align-items: center; justify-content: center; padding: 0;
   font-size: 15px; color: var(--label-2); cursor: default;
 }
 .zc-btn:hover { color: var(--label); background: var(--material-control-hover); }
 .zc-btn + .zc-btn { box-shadow: inset 0 0.5px 0 var(--hairline); }
+.zc-enhance-glyph { display: block; width: 13px; height: 13px; }
+.zc-enhance-glyph path {
+  fill: none; stroke: currentColor; stroke-width: 1.35; stroke-linejoin: round;
+  transition: fill 120ms ease, stroke-width 120ms ease;
+}
+.zc-enhance.active, .zc-enhance[aria-pressed="true"] {
+  color: var(--accent); background: rgba(10, 132, 255, 0.16);
+}
+.zc-enhance.active:hover, .zc-enhance[aria-pressed="true"]:hover {
+  color: var(--accent); background: rgba(10, 132, 255, 0.24);
+}
+.zc-enhance.active .zc-enhance-glyph path,
+.zc-enhance[aria-pressed="true"] .zc-enhance-glyph path {
+  fill: currentColor; stroke-width: 0.7;
+}
 
 /* ---- status bar ------------------------------------------------------------ */
 #statusbar {
@@ -635,9 +651,47 @@ input.dim:focus { box-shadow: inset 0 0.5px 1px rgba(0,0,0,.4), 0 0 0 2.5px rgba
 }
 #statusbar .cell { display: flex; flex: none; align-items: baseline; gap: 6px; white-space: nowrap; }
 #statusbar .cell[hidden] { display: none; }
+#statusbar .zoom-cell-btn {
+  appearance: none; -webkit-appearance: none; border: 0; border-radius: 5px;
+  margin: 0 -5px; padding: 2px 5px; background: transparent; cursor: pointer;
+}
+#statusbar .zoom-cell-btn:hover,
+#statusbar .zoom-cell-btn[aria-expanded="true"] { background: var(--material-control); }
+#statusbar .zoom-cell-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+#statusbar .zoom-cell-btn[data-custom-max="true"] .value { color: var(--accent); }
 #statusbar .label { color: var(--label-3); font-size: 11px; }
 #statusbar .value { font-family: var(--font-mono); color: var(--label-2); }
 #statusbar .spacer { flex: 1; }
+
+#zoom-max-popover {
+  position: fixed; z-index: 10000; pointer-events: auto;
+  width: 228px; max-width: calc(100vw - 16px); max-height: calc(100vh - 16px);
+  overflow: auto; padding: 11px 12px; border: 1px solid var(--hairline); border-radius: var(--panel-radius);
+  color: var(--label); background: var(--material-popover);
+  box-shadow: var(--material-popover-shadow);
+  -webkit-backdrop-filter: var(--material-popover-filter);
+  backdrop-filter: var(--material-popover-filter);
+  font: 12px/1.4 var(--font-text);
+}
+#zoom-max-popover[hidden] { display: none; }
+.zoom-max-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+.zoom-max-title { font-weight: 600; font-size: 12px; color: var(--label); }
+.zoom-max-range { font-family: var(--font-mono); font-size: 10px; color: var(--label-3); }
+.zoom-max-presets { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; margin-bottom: 8px; }
+.zoom-max-preset { min-height: 24px; padding: 2px 6px; font-family: var(--font-mono); font-size: 11px; font-variant-numeric: tabular-nums; }
+.zoom-max-preset.active, .zoom-max-preset[aria-pressed="true"] {
+  background: var(--accent); border-color: transparent; color: #fff; font-weight: 600;
+}
+.zoom-max-custom {
+  display: flex; align-items: center; gap: 6px; padding-top: 8px;
+  border-top: 0.5px solid var(--hairline);
+}
+.zoom-max-custom-label { font-size: 11px; color: var(--label-2); flex: none; }
+#zoom-max-input { width: 64px; min-width: 0; flex: 1; text-align: right; font-family: var(--font-mono); font-size: 11px; padding: 3px 6px; }
+.zoom-max-unit { font-family: var(--font-mono); font-size: 11px; color: var(--label-3); flex: none; }
+.zoom-max-apply { min-height: 24px; padding: 2px 10px; font-size: 11px; flex: none; }
+.zoom-max-error { margin: 6px 0 0; font-size: 11px; color: var(--save-bad); }
+.zoom-max-error[hidden] { display: none; }
 #statusbar #pixel-cell { flex: 0 1 auto; min-width: 0; max-width: min(32vw, 280px); }
 #pixel-cell .label { flex: none; }
 #pos-px { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; }

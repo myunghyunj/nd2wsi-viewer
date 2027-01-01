@@ -82,16 +82,27 @@ def _render_tile_compat(
     fmt: str,
     win: str | None,
     col: str | None,
+    enhance: str | None = None,
 ) -> bytes:
+    kw: dict[str, Any] = {}
+    if enhance and _accepts_kwarg(render.render_tile, "enhance"):
+        kw["enhance"] = enhance
     if col:
         if _accepts_kwarg(render.render_tile, "col"):
             try:
                 return render.render_tile(
-                    root, attrs, level, tx, ty, channels, fmt, win, col=col
+                    root, attrs, level, tx, ty, channels, fmt, win, col=col, **kw
                 )
             except TypeError:
                 pass
         attrs = _attrs_with_colors(attrs, col)
+    if kw:
+        try:
+            return render.render_tile(
+                root, attrs, level, tx, ty, channels, fmt, win, **kw
+            )
+        except TypeError:
+            pass
     return render.render_tile(root, attrs, level, tx, ty, channels, fmt, win)
 
 
