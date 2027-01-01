@@ -115,11 +115,11 @@ raw **ND2 / TIFF** exports and pixel readouts always keep the original values.
 
 ![Rendering, cache build, Enhance 2×, and bundle footprint benchmarks](docs/performance-benchmarks.png)
 
-Measured on 4-channel `uint16` ND2 scans (`2.7.0`–`2.8.0`): `~40×` faster 16-bit histograms (`180 ms → 4.3 ms`), `~6×` faster live `Enhance 2×` tiles (`215 ms` vs. `1.35 s` SciPy spline), `3–5×` faster SIMD tile encoding (`0 ms` disk I/O on warm LUT / `✦` toggles), `23 s` `.nd2svs` viewing-cache builds (`185 MB/s` on `4.2 GB` / `567 MPx`), and a `16 %` smaller macOS DMG (`108.2 MB`).
+Measured on 4-channel `uint16` ND2 scans (`2.7.0`–`2.8.1`): `~40×` faster 16-bit histograms (`180 ms → 4.3 ms`), `~30×` faster pre-baked `Enhance 2×` tile serving (`~7 ms/tile` with live LUTs & `0 ms` On/Off toggle vs. `215 ms` live), `3–5×` faster SIMD tile encoding, `23 s` `.nd2svs` viewing-cache builds (`185 MB/s` on `4.2 GB` / `567 MPx`), and a `16 %` smaller macOS DMG (`108.2 MB`).
 
 ## Your files stay local
 
-No upload or account is required, and original images are not modified. Viewing caches and annotation sidecars live in an `nd2wsi` folder beside the image (**move that folder with the source image** to keep them together; a compact `.nd2svs` viewing cache still needs its source file for native level-0 pixels and editing, whereas `nd2wsi convert` pyramids are self-contained). Saved per-file LUTs, recent-file history, and UI preferences stay in local application data.
+No upload or account is required, and original images are not modified. Viewing caches, optional **Enhance 2×** caches (`nd2wsi/enhance2x/`), and annotation sidecars live in an `nd2wsi` folder beside the image (**move that folder with the source image** to keep them together; a compact `.nd2svs` viewing cache still needs its source file for native level-0 pixels and editing, whereas `nd2wsi convert` pyramids are self-contained). Saved per-file LUTs, recent-file history, and UI preferences stay in local application data.
 
 [Storage and portability](docs/user-guide.md#what-the-viewer-writes-on-your-disk) ·
 [Plate, time and Z navigation](docs/user-guide.md#time-series-of-a-plate) ·
