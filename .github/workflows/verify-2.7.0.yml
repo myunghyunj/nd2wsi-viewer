@@ -8,6 +8,8 @@ permissions:
   contents: read
   actions: read
 
+concurrency: verify-slacs-2.7.0
+
 jobs:
   real-slides:
     if: github.repository == 'myunghyunj/nd2wsi-viewer'
