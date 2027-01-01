@@ -21,7 +21,7 @@
 
 ## Recent updates
 
-- **[Seamless Enhance 2× tile rendering and widefield haze clearing (2.8.1)](docs/release-notes-2.8.1.md).** Fix an OpenSeadragon WebGL/Canvas `sourceBounds` bug where `1024 × 1024` **Enhance 2×** (`✦`) tiles drew only their top-left `512 × 512` quarter across tile seams, and upgrade fluorescence **Enhance 2×** with widefield defocus-haze clearing and accelerated Airy PSF restoration.
+- **[Pre-baked whole-slide Enhance 2× cache & seamless 2× rendering (2.8.1)](docs/release-notes-2.8.1.md).** Pre-compute and save a coordinate-invariant whole-slide **Enhance 2×** (`✦`) pyramid cache with widefield haze clearing, Airy PSF restoration, live LUT support, `0 ms` On/Off toggle, and one-click cache removal—fixing `2.8.0` WebGL/Canvas `sourceBounds` tile clipping with zero coordinate shifts.
 - **[Max zoom limit, 4:4:4 chroma, and Enhance 2× (2.8.0)](docs/release-notes-2.8.0.md).** Set a saved `100–800 %` zoom ceiling from the status-bar **Zoom** readout, serve `Level 0` tiles in full `4:4:4` chroma, and toggle display-only **Enhance 2×** (`✦`) without altering pixel readouts or exports.
 - **[Faster rendering and leaner bundles (2.7.0)](docs/release-notes-2.7.0.md).** Accelerate 16-bit histograms ~40× and SIMD tile encoding 3–5×, remove LUT/plane blank flashes, and trim packaged app size by 16 %.
 
@@ -64,8 +64,8 @@ These display controls leave source pixels unchanged.
 ![Side-by-side 600% comparison of the same tissue region with Standard tiles on the left and Enhance 2× on the right](docs/enhance-2x.png)
 
 - Click **Zoom** in the status bar to save your max zoom limit (`100–800 %`), with full `4:4:4` chroma on `Level 0` tiles so red and blue channels stay sharp.
-- Toggle **`✦` (`Enhance 2×`, off by default)** in the bottom-right zoom controls for live widefield haze clearing, Airy PSF deconvolution, and `2×` super-sampling at high zoom (`0 GB` extra disk).
-- Display-only: **Pixel Inspector (`I`)**, **Astromap**, and **ND2 / OME-TIFF / PNG / JPEG** exports always read unmodified source pixels.
+- Click **`✦` (`Enhance 2×`)** in the bottom-right zoom controls to pre-compute and save a whole-slide `2×` optical-clearing + Airy PSF deconvolved pyramid cache (`nd2wsi/enhance2x/`): panning, zooming, and live LUT/channel adjustments run instantaneously (`~6–9 ms/tile`), reopening reuses the cache automatically (`0 ms` On/Off toggle), and **Option / Alt-click** (or right-click) `✦` removes the cache anytime.
+- Zero coordinate shift: native dimensions, calibrated rulers/boxes, **Pixel Inspector (`I`)**, **Astromap**, and **ND2 / OME-TIFF / PNG / JPEG** exports remain 100 % unchanged.
 
 ### Z-stacks, time series and plates
 

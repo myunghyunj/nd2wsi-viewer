@@ -223,6 +223,8 @@ const app = fs.readFileSync(path.join(root, "app.js"), "utf8").replace(/\r\n/g, 
 const html = fs.readFileSync(path.join(root, "index.html"), "utf8");
 
 assert.ok(html.includes('id="zoom-enhance"'), "missing #zoom-enhance in index.html");
+assert.ok(html.includes('id="enhance-progress"'), "missing #enhance-progress in index.html");
+assert.ok(html.includes('id="enhance-confirm"'), "missing #enhance-confirm in index.html");
 assert.ok(html.includes('id="zoom-cell"'), "missing #zoom-cell in index.html");
 assert.ok(html.includes('id="zoom-max-popover"'), "missing #zoom-max-popover in index.html");
 
@@ -238,6 +240,8 @@ function makeEl(id, extra = {}) {
   const listeners = new Map();
   return {
     id,
+    open: false,
+    disabled: false,
     hidden: extra.hidden ?? false,
     value: extra.value ?? "",
     title: "",
@@ -277,6 +281,18 @@ const nodes = new Map([
   ["zoom-out", makeEl("zoom-out")],
   ["zoom-fit", makeEl("zoom-fit")],
   ["zoom-enhance", makeEl("zoom-enhance")],
+  ["enhance-progress", makeEl("enhance-progress", { hidden: true })],
+  ["enhance-stage", makeEl("enhance-stage")],
+  ["enhance-pct", makeEl("enhance-pct")],
+  ["enhance-progress-bar", makeEl("enhance-progress-bar", { value: 0 })],
+  ["enhance-eta", makeEl("enhance-eta")],
+  ["enhance-cancel", makeEl("enhance-cancel")],
+  ["enhance-confirm", makeEl("enhance-confirm")],
+  ["enhance-confirm-title", makeEl("enhance-confirm-title")],
+  ["enhance-confirm-body", makeEl("enhance-confirm-body")],
+  ["enhance-confirm-estimate", makeEl("enhance-confirm-estimate")],
+  ["enhance-confirm-cancel", makeEl("enhance-confirm-cancel")],
+  ["enhance-confirm-continue", makeEl("enhance-confirm-continue")],
   ["zoom-cell", makeEl("zoom-cell")],
   ["zoom-max-input", makeEl("zoom-max-input")],
   ["zoom-max-form", makeEl("zoom-max-form")],
@@ -298,8 +314,28 @@ let osdConfig = null;
 let constraintsApplied = 0;
 let refreshCalls = 0;
 const postedSettings = [];
+const enhancePosts = [];
 const storage = new Map();
 const toasts = [];
+
+let serverEnhance = {
+  supported: true,
+  write_allowed: true,
+  reason: "",
+  state: "idle",
+  baked: false,
+  enabled: false,
+  pct: 0,
+  done_tiles: 0,
+  total_tiles: 20,
+  eta_seconds: null,
+  est_seconds: 12,
+  est_megabytes: 48,
+  cache_bytes: 0,
+  can_cancel: false,
+  generation: "g1",
+  enhance_revision: 1,
+};
 
 const viewerStub = {
   world: { getItemAt: () => null, addHandler() {}, removeHandler() {} },
@@ -329,6 +365,11 @@ const state = {
   tileRefreshGate: null,
   navRefreshPending: false,
   enhance2x: false,
+  enhance2xRev: 1,
+  enhance2xStatus: null,
+  enhance2xPollTimer: null,
+  enhance2xConfirmAction: null,
+  enhance2xContextKey: null,
   maxZoomPct: null,
 };
 
@@ -363,9 +404,31 @@ const ctx = vm.createContext({
   },
   URLSearchParams,
   $,
-  setTimeout,
-  clearTimeout,
+  setTimeout: () => 99,
+  clearTimeout: () => {},
   fetch: (url, opts) => {
+    if (String(url).startsWith("api/enhance2x/")) {
+      if (opts && opts.method === "POST") {
+        const body = JSON.parse(opts.body);
+        enhancePosts.push({ url, body });
+        if (url === "api/enhance2x/start") {
+          serverEnhance = { ...serverEnhance, state: "building", pct: 35, done_tiles: 7, eta_seconds: 8, can_cancel: true };
+        } else if (url === "api/enhance2x/toggle") {
+          serverEnhance = { ...serverEnhance, enabled: Boolean(body.enabled) };
+        } else if (url === "api/enhance2x/revoke") {
+          serverEnhance = {
+            ...serverEnhance,
+            state: "idle",
+            baked: false,
+            enabled: false,
+            pct: 0,
+            cache_bytes: 0,
+            enhance_revision: serverEnhance.enhance_revision + 1,
+          };
+        }
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({ ...serverEnhance }) });
+    }
     if (opts && opts.method === "POST") {
       postedSettings.push({ url, body: JSON.parse(opts.body) });
       return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
@@ -408,60 +471,112 @@ vm.runInContext(sliceBetween("function renderParams(", "function activeFramePara
 vm.runInContext(sliceBetween("function tileQuery(", "function makeTileSource("), ctx);
 vm.runInContext(sliceBetween("function buildViewer(", "function reopenPreservingView("), ctx);
 
-ctx.hydrateMaxZoomSetting();
-ctx.buildViewer();
-ctx.wireZoomMaxPopover();
+(async () => {
+  ctx.hydrateMaxZoomSetting();
+  ctx.buildViewer();
+  ctx.wireZoomMaxPopover();
+  ctx.wireEnhance2x();
+  await ctx.syncEnhance2xStatus(true);
 
-// 1. Default state: enhance2x off, Retina dpr=2 maxZoomPixelRatio = 4 (800 % displayed)
-assert.equal(osdConfig.maxZoomPixelRatio, 4);
-assert.equal(ctx.tileQuery(), "?c=0%2C1%2C2&g=g1");
+  // 1. Default state: enhance2x off, Retina dpr=2 maxZoomPixelRatio = 4 (800 % displayed)
+  assert.equal(osdConfig.maxZoomPixelRatio, 4);
+  assert.equal(ctx.tileQuery(), "?c=0%2C1%2C2&g=g1");
 
-// 2. Toggle #zoom-enhance diamond ON -> tileQuery gets enhance=2x, renderParams stays pure!
-$("zoom-enhance").onclick();
-assert.equal(state.enhance2x, true);
-assert.equal($("zoom-enhance").getAttribute("aria-pressed"), "true");
-assert.equal($("zoom-enhance").classList.contains("active"), true);
-assert.equal(refreshCalls, 1);
-assert.ok(ctx.tileQuery().includes("enhance=2x"));
-assert.ok(!ctx.renderParams(new URLSearchParams()).has("enhance"));
+  // 2. Click unbaked #zoom-enhance diamond -> opens confirmation modal with time & disk estimate
+  await $("zoom-enhance").onclick({});
+  assert.equal($("enhance-confirm").open, true);
+  assert.equal($("enhance-confirm-title").textContent, "Enhance 2×");
+  assert.ok($("enhance-confirm-estimate").textContent.includes("48 MB"));
+  assert.equal(state.enhance2x, false);
 
-// Toggle OFF -> enhance removed
-$("zoom-enhance").onclick();
-assert.equal(state.enhance2x, false);
-assert.ok(!ctx.tileQuery().includes("enhance"));
+  // Confirm build -> triggers api/enhance2x/start and displays progress HUD
+  await ctx.continueEnhanceConfirm();
+  assert.equal($("enhance-confirm").open, false);
+  assert.equal(enhancePosts.at(-1).url, "api/enhance2x/start");
+  assert.equal($("enhance-progress").hidden, false);
+  assert.equal($("enhance-pct").textContent, "35%");
+  assert.equal($("zoom-enhance").classList.contains("building"), true);
 
-// 3. Open Zoom Max popover, click 600 % preset on Retina (dpr=2) -> ratio becomes 3.0!
-$("zoom-cell").onclick({});
-assert.equal($("zoom-max-popover").hidden, false);
-presets[1].dispatch("click", {}); // 600 %
-assert.equal(state.maxZoomPct, 600);
-assert.equal(viewerStub.viewport.maxZoomPixelRatio, 3.0);
-assert.equal($("zoom-max-popover").hidden, true);
-assert.equal(storage.get("nd2wsi.maxZoomPct"), "600");
-assert.deepEqual(postedSettings.at(-1).body, { panels: { zoom: { maxZoomPct: 600 } } });
-assert.equal($("zoom-cell").getAttribute("data-custom-max"), "true");
+  // Simulate background build finishing -> auto-activates Enhance 2x tiles, renderParams stays pure!
+  serverEnhance = {
+    ...serverEnhance,
+    state: "ready",
+    baked: true,
+    enabled: true,
+    pct: 100,
+    done_tiles: 20,
+    cache_bytes: 50331648,
+    can_cancel: false,
+  };
+  await ctx.syncEnhance2xStatus(false);
+  assert.equal($("enhance-progress").hidden, true);
+  assert.equal(state.enhance2x, true);
+  assert.equal($("zoom-enhance").getAttribute("aria-pressed"), "true");
+  assert.equal($("zoom-enhance").classList.contains("active"), true);
+  assert.equal($("zoom-enhance").classList.contains("cached"), true);
+  assert.equal(refreshCalls, 1);
+  assert.ok(ctx.tileQuery().includes("enhance=2x"));
+  assert.ok(!ctx.renderParams(new URLSearchParams()).has("enhance"));
 
-// 4. Custom form rejects >800 % and accepts 500 %
-$("zoom-cell").onclick({});
-$("zoom-max-input").value = "950";
-$("zoom-max-form").onsubmit({ preventDefault() {} });
-assert.equal($("zoom-max-error").hidden, false);
-assert.equal(state.maxZoomPct, 600);
+  // 3. Normal click on baked diamond -> instant 0 ms toggle Off & On without rebuilding!
+  await $("zoom-enhance").onclick({});
+  assert.equal(state.enhance2x, false);
+  assert.ok(!ctx.tileQuery().includes("enhance"));
+  assert.equal(enhancePosts.at(-1).url, "api/enhance2x/toggle");
+  assert.equal(enhancePosts.at(-1).body.enabled, false);
 
-$("zoom-max-input").value = "500";
-$("zoom-max-form").onsubmit({ preventDefault() {} });
-assert.equal(state.maxZoomPct, 500);
-assert.equal(viewerStub.viewport.maxZoomPixelRatio, 2.5);
+  await $("zoom-enhance").onclick({});
+  assert.equal(state.enhance2x, true);
+  assert.ok(ctx.tileQuery().includes("enhance=2x"));
+  assert.equal(enhancePosts.at(-1).body.enabled, true);
 
-// 5. Escape closes popover cleanly
-$("zoom-cell").onclick({});
-assert.equal($("zoom-max-popover").hidden, false);
-for (const fn of winListeners.get("keydown") || []) {
-  fn({ key: "Escape", defaultPrevented: false, preventDefault() {}, stopPropagation() {}, stopImmediatePropagation() {} });
-}
-assert.equal($("zoom-max-popover").hidden, true);
+  // 4. Option/Alt-click on baked diamond -> opens Remove Enhance 2x Cache modal -> revokes cleanly
+  await $("zoom-enhance").onclick({ altKey: true });
+  assert.equal($("enhance-confirm").open, true);
+  assert.equal($("enhance-confirm").classList.contains("revoke"), true);
+  assert.equal($("enhance-confirm-title").textContent, "Remove Enhance 2× Cache?");
+  await ctx.continueEnhanceConfirm();
+  assert.equal(enhancePosts.at(-1).url, "api/enhance2x/revoke");
+  assert.equal(state.enhance2x, false);
+  assert.equal(state.enhance2xRev, 2);
+  assert.ok(!ctx.tileQuery().includes("enhance"));
 
-process.stdout.write(JSON.stringify({ ok: true, toasts }));
+  // 5. Open Zoom Max popover, click 600 % preset on Retina (dpr=2) -> ratio becomes 3.0!
+  $("zoom-cell").onclick({});
+  assert.equal($("zoom-max-popover").hidden, false);
+  presets[1].dispatch("click", {}); // 600 %
+  assert.equal(state.maxZoomPct, 600);
+  assert.equal(viewerStub.viewport.maxZoomPixelRatio, 3.0);
+  assert.equal($("zoom-max-popover").hidden, true);
+  assert.equal(storage.get("nd2wsi.maxZoomPct"), "600");
+  assert.deepEqual(postedSettings.at(-1).body, { panels: { zoom: { maxZoomPct: 600 } } });
+  assert.equal($("zoom-cell").getAttribute("data-custom-max"), "true");
+
+  // 6. Custom form rejects >800 % and accepts 500 %
+  $("zoom-cell").onclick({});
+  $("zoom-max-input").value = "950";
+  $("zoom-max-form").onsubmit({ preventDefault() {} });
+  assert.equal($("zoom-max-error").hidden, false);
+  assert.equal(state.maxZoomPct, 600);
+
+  $("zoom-max-input").value = "500";
+  $("zoom-max-form").onsubmit({ preventDefault() {} });
+  assert.equal(state.maxZoomPct, 500);
+  assert.equal(viewerStub.viewport.maxZoomPixelRatio, 2.5);
+
+  // 7. Escape closes popover cleanly
+  $("zoom-cell").onclick({});
+  assert.equal($("zoom-max-popover").hidden, false);
+  for (const fn of winListeners.get("keydown") || []) {
+    fn({ key: "Escape", defaultPrevented: false, preventDefault() {}, stopPropagation() {}, stopImmediatePropagation() {} });
+  }
+  assert.equal($("zoom-max-popover").hidden, true);
+
+  process.stdout.write(JSON.stringify({ ok: true, toasts }));
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
 """
 
 

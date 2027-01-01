@@ -849,6 +849,12 @@ def make_handler(
 
                         return self._json(closed_status(st))
                     return self._json(controller.status())
+                if sub == "/api/enhance2x/status":
+                    try:
+                        frame = _frame_args(st, q) if any(k in q for k in ("t", "p", "z")) else None
+                    except ValueError as e:
+                        return self._error(400, str(e))
+                    return self._json(st.enhance2x.status(frame))
                 if sub == "/api/annotations":
                     return self._annotations_get(st, q)
                 associated = ASSOCIATED_RE.match(sub)
@@ -909,6 +915,55 @@ def make_handler(
                 st, sub = self._resolve(path)
                 if st is not None and sub == "/api/select-scene":
                     return self._select_scene(st)
+                if st is not None and sub in (
+                    "/api/enhance2x/start",
+                    "/api/enhance2x/toggle",
+                    "/api/enhance2x/cancel",
+                    "/api/enhance2x/revoke",
+                ):
+                    try:
+                        data = self._body_json(limit=1000)
+                        allowed = {"generation", "t", "p", "z"}
+                        if sub == "/api/enhance2x/toggle":
+                            allowed = {"generation", "enabled", "t", "p", "z"}
+                        if (
+                            not isinstance(data, dict)
+                            or "generation" not in data
+                            or set(data) - allowed
+                            or not isinstance(data["generation"], str)
+                        ):
+                            raise ValueError("expected the current slide generation")
+                        if sub == "/api/enhance2x/toggle" and not isinstance(data.get("enabled"), bool):
+                            raise ValueError("enabled must be a boolean")
+                        frame = None
+                        if st.plate is not None and any(k in data for k in ("t", "p", "z")):
+                            fq = {
+                                k: [str(data[k])]
+                                for k in ("t", "p", "z")
+                                if k in data and data[k] is not None
+                            }
+                            frame = _frame_args(st, fq)
+                    except (ValueError, json.JSONDecodeError) as e:
+                        return self._error(400, str(e))
+                    try:
+                        enh_ctrl = st.enhance2x
+                        current = enh_ctrl.status(frame)
+                        if data["generation"] != current["generation"]:
+                            return self._error(409, "The pyramid changed; refresh before continuing")
+                        if sub in ("/api/enhance2x/start", "/api/enhance2x/revoke") and not st.correction_write_allowed:
+                            return self._error(
+                                403,
+                                "Agent windows can build or remove Enhance 2× caches only in their private exports folder",
+                            )
+                        if sub == "/api/enhance2x/start":
+                            return self._json(enh_ctrl.start(frame))
+                        if sub == "/api/enhance2x/toggle":
+                            return self._json(enh_ctrl.toggle(bool(data["enabled"]), frame))
+                        if sub == "/api/enhance2x/cancel":
+                            return self._json(enh_ctrl.cancel(frame))
+                        return self._json(enh_ctrl.revoke(frame))
+                    except ValueError as e:
+                        return self._error(409, str(e))
                 if st is not None and sub in ("/api/shading/start", "/api/shading/revoke", "/api/shading/cancel"):
                     try:
                         data = self._body_json(limit=1000)
@@ -1652,9 +1707,20 @@ def make_handler(
             except ValueError as e:
                 return self._error(400, str(e))
             root = st.plate.root_for(*frame) if frame is not None else st.root
+            enh_store = st.enhance2x.store_for(frame) if enhance == "2x" else None
             try:
                 body = _render_tile_compat(
-                    root, st.attrs, level, tx, ty, channels, fmt, win, col, enhance=enhance
+                    root,
+                    st.attrs,
+                    level,
+                    tx,
+                    ty,
+                    channels,
+                    fmt,
+                    win,
+                    col,
+                    enhance=enhance,
+                    enhance_store=enh_store,
                 )
             except KeyError as e:
                 return self._error(404, str(e))

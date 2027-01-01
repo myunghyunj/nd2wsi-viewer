@@ -116,6 +116,11 @@ const state = {
   tileRefreshGate: null,
   navRefreshPending: false,
   enhance2x: false,
+  enhance2xRev: 1,
+  enhance2xStatus: null,
+  enhance2xPollTimer: null,
+  enhance2xConfirmAction: null,
+  enhance2xContextKey: null,
   maxZoomPct: null,
 };
 // Expose the viewer state handle for same-origin native shell/smoke checks
@@ -542,6 +547,7 @@ async function init() {
   buildViewer();
   wireAnnotationPointer();
   wireZoomMaxPopover();
+  wireEnhance2x();
   wireAstromapKeys();
   wireShellToolState();
   buildPlate();
@@ -581,11 +587,13 @@ function wireEarlyInputGuards() {
     state.modalKeyGuardWired = true;
     window.addEventListener("keydown", (ev) => {
       const lutDialog = typeof $ === "function" ? $("lut-dialog") : null;
-      if (lutDialog?.open) {
-        // Keep all viewer/plate/compare shortcuts blocked while the native
-        // LUT <dialog> is open, while allowing typing, Tab, Enter, and Escape
+      const enhDialog = typeof $ === "function" ? $("enhance-confirm") : null;
+      const activeDialog = lutDialog?.open ? lutDialog : (enhDialog?.open ? enhDialog : null);
+      if (activeDialog) {
+        // Keep all viewer/plate/compare shortcuts blocked while a native
+        // modal <dialog> is open, while allowing typing, Tab, Enter, and Escape
         // inside the dialog itself.
-        if (!lutDialog.contains?.(ev.target) && ev.key !== "Escape" && ev.key !== "Tab") {
+        if (!activeDialog.contains?.(ev.target) && ev.key !== "Escape" && ev.key !== "Tab") {
           ev.preventDefault();
         }
         ev.stopImmediatePropagation();
@@ -692,10 +700,15 @@ async function refreshShadingPyramid(generation, captured) {
   updateScaleStrip();
   if (typeof expireTranslucentSync === "function") expireTranslucentSync();
   else if (typeof clearTranslucentSync === "function") clearTranslucentSync();
+  state.enhance2x = false;
+  state.enhance2xStatus = null;
+  state.enhance2xContextKey = null;
+  if (typeof renderEnhance2xControls === "function") renderEnhance2xControls();
   // The coordinate system is unchanged. Keep camera, orientation, ROI and
   // current annotation objects; only invalidate the old pyramid's requests.
   const opened = await reopenPreservingView(true);
   if (!opened) throw new Error("The rebuilt pyramid could not be displayed");
+  if (typeof syncEnhance2xForFrame === "function") syncEnhance2xForFrame();
 }
 
 function postShadingState() {
@@ -1305,7 +1318,10 @@ function plateGroupKey() {
 
 function tileQuery() {
   const q = appendFrameParams(renderParams(new URLSearchParams()), backingFrameParams());
-  if (state.enhance2x) q.set("enhance", "2x");
+  if (state.enhance2x) {
+    q.set("enhance", "2x");
+    if ((Number(state.enhance2xRev) || 1) > 1) q.set("er", String(state.enhance2xRev));
+  }
   const s = q.toString();
   return s ? "?" + s : "";
 }
@@ -1593,21 +1609,7 @@ function buildViewer() {
   $("zoom-in").onclick = () => viewer.viewport.zoomBy(1.6).applyConstraints();
   $("zoom-out").onclick = () => viewer.viewport.zoomBy(1 / 1.6).applyConstraints();
   $("zoom-fit").onclick = () => viewer.viewport.goHome();
-  $("zoom-enhance").onclick = () => {
-    state.enhance2x = !state.enhance2x;
-    const btn = $("zoom-enhance");
-    btn.classList?.toggle?.("active", state.enhance2x);
-    btn.setAttribute?.("aria-pressed", String(state.enhance2x));
-    btn.title = state.enhance2x
-      ? "Enhance 2×: On (display-only optical sharpening)"
-      : "Enhance 2× (display-only optical sharpening)";
-    if (typeof refreshTiles === "function" && (!state.plate || state.plate.focus !== null)) {
-      refreshTiles(false, { force: true });
-    }
-    if (typeof showToast === "function") {
-      showToast(state.enhance2x ? "Enhance 2× on (display only)" : "Enhance 2× off");
-    }
-  };
+  $("zoom-enhance").onclick = (ev) => handleEnhance2xClick(ev);
 }
 
 const MIN_MAX_ZOOM_PCT = 100;
@@ -1806,6 +1808,457 @@ function wireZoomMaxPopover() {
   }, true);
   window.addEventListener?.("resize", () => { if (!pop.hidden) setZoomMaxPopoverOpen(true); });
   window.addEventListener?.("blur", () => { if (!pop.hidden) setZoomMaxPopoverOpen(false); });
+}
+
+function enhance2xFrameFields() {
+  if (!state.plate) return {};
+  if (state.plate.focus === null || typeof backingFrameParams !== "function") return null;
+  const fp = backingFrameParams();
+  if (!fp) return null;
+  return {
+    t: Number(fp.t ?? 0),
+    p: Number(fp.p ?? 0),
+    z: Number(fp.z_resolved ?? fp.z ?? 0),
+  };
+}
+
+function enhance2xContextToken() {
+  const gen = String(state.info?.generation || "");
+  if (!state.plate) return `slide:${gen}`;
+  const ff = enhance2xFrameFields();
+  if (!ff) return `grid:${gen}`;
+  return `plate:${gen}:${ff.t}:${ff.p}:${ff.z}`;
+}
+
+function enhance2xStatusUrl() {
+  const ff = enhance2xFrameFields();
+  if (!ff || Object.keys(ff).length === 0) return "api/enhance2x/status";
+  const q = new URLSearchParams();
+  q.set("t", String(ff.t));
+  q.set("p", String(ff.p));
+  q.set("z", String(ff.z));
+  return "api/enhance2x/status?" + q.toString();
+}
+
+function formatEnhanceBytes(bytes) {
+  const n = Number(bytes);
+  if (!Number.isFinite(n) || n <= 0) return "< 1 MB";
+  const mb = n / (1024 * 1024);
+  if (mb < 1) return `${Math.max(1, Math.round(n / 1024))} KB`;
+  if (mb >= 1024) return `${(mb / 1024).toFixed(2)} GB`;
+  return `${mb >= 10 ? Math.round(mb) : mb.toFixed(1)} MB`;
+}
+
+function formatEnhanceDuration(seconds) {
+  const s = Number(seconds);
+  if (!Number.isFinite(s) || s < 0) return "Estimating time…";
+  if (s < 1) return "Finishing…";
+  if (s < 60) return `~${Math.max(1, Math.ceil(s))} sec`;
+  const mins = Math.ceil(s / 60);
+  return mins < 60 ? `~${mins} min` : `~${(mins / 60).toFixed(1)} hr`;
+}
+
+function formatEnhanceEstimate(st) {
+  const sec = Number(st?.est_seconds);
+  const mb = Number(st?.est_megabytes);
+  const timePart = Number.isFinite(sec) && sec > 0 ? formatEnhanceDuration(sec) : "a few moments";
+  const sizePart = Number.isFinite(mb) && mb > 0
+    ? (mb >= 1024 ? `~${(mb / 1024).toFixed(1)} GB` : `~${Math.round(mb)} MB`)
+    : "compact Blosc cache";
+  return `Est. time: ${timePart} · Disk cache: ${sizePart} (removable anytime)`;
+}
+
+function renderEnhance2xControls() {
+  const btn = $("zoom-enhance");
+  const card = $("enhance-progress");
+  const st = state.enhance2xStatus;
+  const building = st?.state === "building";
+  const baked = st?.baked === true;
+  const active = Boolean(state.enhance2x && baked);
+
+  if (btn) {
+    btn.classList?.toggle?.("active", active);
+    btn.classList?.toggle?.("cached", baked);
+    btn.classList?.toggle?.("building", building);
+    btn.setAttribute?.("aria-pressed", String(active));
+    if (building) {
+      const pct = Math.round(Number(st?.pct) || 0);
+      btn.title = `Enhance 2×: Building 2× slide cache (${pct} %)`;
+    } else if (baked && active) {
+      btn.title = "Enhance 2×: On (cached) · Click to hide, Option-click or right-click to remove cache";
+    } else if (baked) {
+      btn.title = "Enhance 2×: Off (cache saved) · Click to show, Option-click or right-click to remove cache";
+    } else if (st && st.supported === false) {
+      btn.title = "Enhance 2× unavailable" + (st.reason ? `: ${st.reason}` : "");
+    } else {
+      btn.title = "Enhance 2× (build 2× optical-clearing slide cache)";
+    }
+  }
+
+  if (card) {
+    card.hidden = !building;
+    if (building) {
+      const pct = Math.max(0, Math.min(100, Math.round(Number(st?.pct) || 0)));
+      const done = Number(st?.done_tiles) || 0;
+      const total = Number(st?.total_tiles) || 0;
+      const stageEl = $("enhance-stage");
+      const pctEl = $("enhance-pct");
+      const barEl = $("enhance-progress-bar");
+      const etaEl = $("enhance-eta");
+      const cancelBtn = $("enhance-cancel");
+      if (stageEl) {
+        stageEl.textContent = total > 0 ? `Tiles ${done}/${total}` : "Building 2× slide cache";
+      }
+      if (pctEl) pctEl.textContent = `${pct}%`;
+      if (barEl) barEl.value = pct;
+      if (etaEl) {
+        const eta = st?.eta_seconds;
+        etaEl.textContent = eta !== null && eta !== undefined && Number.isFinite(Number(eta))
+          ? (Number(eta) < 1 ? "Finishing…" : `${formatEnhanceDuration(eta)} remaining`)
+          : "Estimating time…";
+      }
+      if (cancelBtn) cancelBtn.disabled = st?.can_cancel === false;
+    }
+  }
+}
+
+function closeEnhanceConfirm() {
+  state.enhance2xConfirmAction = null;
+  const dialog = $("enhance-confirm");
+  if (!dialog) return;
+  if (typeof dialog.close === "function" && dialog.open) dialog.close();
+  else dialog.open = false;
+  dialog.classList?.toggle?.("revoke", false);
+}
+
+function openEnhanceConfirm(mode) {
+  if (state.quitPreparing) return false;
+  const dialog = $("enhance-confirm");
+  if (!dialog) return false;
+  const ff = enhance2xFrameFields();
+  if (ff === null) {
+    if (typeof showToast === "function") showToast("Open a site first to use Enhance 2×");
+    return false;
+  }
+  const st = state.enhance2xStatus;
+  const generation = String(st?.generation || state.info?.generation || "");
+  if (!generation) return false;
+
+  const isRevoke = mode === "revoke";
+  state.enhance2xConfirmAction = {
+    mode: isRevoke ? "revoke" : "start",
+    generation,
+    frame: ff,
+    token: enhance2xContextToken(),
+  };
+
+  const titleEl = $("enhance-confirm-title");
+  const bodyEl = $("enhance-confirm-body");
+  const estEl = $("enhance-confirm-estimate");
+  const goBtn = $("enhance-confirm-continue");
+  dialog.classList?.toggle?.("revoke", isRevoke);
+
+  if (isRevoke) {
+    if (titleEl) titleEl.textContent = "Remove Enhance 2× Cache?";
+    if (bodyEl) {
+      bodyEl.textContent = "Deletes the pre-computed 2× viewing cache from disk and returns this slide to 1× native rendering. Original slide data and annotations stay untouched.";
+    }
+    if (estEl) estEl.textContent = `Saved cache on disk: ${formatEnhanceBytes(st?.cache_bytes)}`;
+    if (goBtn) goBtn.textContent = "Remove Cache";
+  } else {
+    if (titleEl) titleEl.textContent = "Enhance 2×";
+    if (bodyEl) {
+      bodyEl.textContent = "Pre-computes and saves a 2× optical-clearing pyramid cache for this slide so panning, zooming, and live LUT edits stay instant. Native coordinates, annotations, Astromap, Pixel Inspector, and raw exports remain unchanged.";
+    }
+    if (estEl) estEl.textContent = formatEnhanceEstimate(st);
+    if (goBtn) goBtn.textContent = "Build 2× Cache";
+  }
+
+  if (typeof dialog.showModal === "function") {
+    if (!dialog.open) dialog.showModal();
+  } else {
+    dialog.open = true;
+  }
+  goBtn?.focus?.({ preventScroll: true });
+  return true;
+}
+
+function clearEnhancePollTimer() {
+  if (state.enhance2xPollTimer !== null) {
+    clearTimeout(state.enhance2xPollTimer);
+    state.enhance2xPollTimer = null;
+  }
+}
+
+function applyEnhance2xPayload(payload, { silent = true, wasBuilding = false } = {}) {
+  if (!payload || typeof payload !== "object") return;
+  clearEnhancePollTimer();
+  state.enhance2xStatus = payload;
+  if (Number.isFinite(Number(payload.enhance_revision)) && Number(payload.enhance_revision) >= 1) {
+    state.enhance2xRev = Number(payload.enhance_revision);
+  }
+  const nextActive = Boolean(payload.baked === true && payload.enabled === true);
+  const changed = Boolean(state.enhance2x) !== nextActive;
+  state.enhance2x = nextActive;
+  renderEnhance2xControls();
+
+  if (changed && typeof refreshTiles === "function" && (!state.plate || state.plate.focus !== null)) {
+    refreshTiles(false, { force: true });
+  }
+
+  if (payload.state === "building") {
+    state.enhance2xPollTimer = setTimeout(() => {
+      state.enhance2xPollTimer = null;
+      syncEnhance2xStatus(false);
+    }, 350);
+  } else if (!silent && wasBuilding) {
+    if (payload.state === "ready" && payload.baked) {
+      if (typeof showToast === "function") showToast("Enhance 2× cache ready");
+    } else if (payload.state === "failed") {
+      if (typeof showToast === "function") {
+        showToast("Enhance 2× failed" + (payload.reason ? `: ${payload.reason}` : ""));
+      }
+    } else if (payload.state === "cancelled") {
+      if (typeof showToast === "function") showToast("Enhance 2× build cancelled");
+    }
+  }
+}
+
+async function syncEnhance2xStatus(silent = true) {
+  const token = enhance2xContextToken();
+  const ff = enhance2xFrameFields();
+  if (ff === null) {
+    clearEnhancePollTimer();
+    const hadActive = state.enhance2x;
+    state.enhance2x = false;
+    state.enhance2xStatus = {
+      supported: false,
+      write_allowed: true,
+      reason: "Open a site from the plate grid first to use Enhance 2×",
+      state: "unsupported",
+      baked: false,
+      enabled: false,
+      pct: 0,
+      generation: String(state.info?.generation || ""),
+      enhance_revision: state.enhance2xRev || 1,
+    };
+    renderEnhance2xControls();
+    if (hadActive && typeof refreshTiles === "function") refreshTiles(false, { force: true });
+    return state.enhance2xStatus;
+  }
+  if (typeof fetch !== "function") return null;
+  const wasBuilding = state.enhance2xStatus?.state === "building";
+  try {
+    const res = await fetch(enhance2xStatusUrl(), { cache: "no-store" });
+    if (!res || !res.ok || typeof res.json !== "function") return null;
+    const payload = await res.json();
+    if (enhance2xContextToken() !== token) return null;
+    applyEnhance2xPayload(payload, { silent, wasBuilding });
+    return payload;
+  } catch (_) {
+    return null;
+  }
+}
+
+function syncEnhance2xForFrame() {
+  const token = enhance2xContextToken();
+  if (token === state.enhance2xContextKey) return;
+  state.enhance2xContextKey = token;
+  closeEnhanceConfirm();
+  syncEnhance2xStatus(true);
+}
+
+async function postEnhance2xJson(endpoint, body) {
+  const res = await fetch(endpoint, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  let payload = null;
+  if (res && typeof res.json === "function") {
+    try { payload = await res.json(); } catch (_) { payload = null; }
+  }
+  if (!res || !res.ok) {
+    throw new Error(payload?.error || `HTTP ${res ? res.status : "error"}`);
+  }
+  return payload;
+}
+
+async function startEnhance2xBuild(captured) {
+  if (!captured || enhance2xContextToken() !== captured.token) return false;
+  try {
+    const payload = await postEnhance2xJson("api/enhance2x/start", {
+      generation: captured.generation,
+      ...(captured.frame || {}),
+    });
+    if (enhance2xContextToken() === captured.token) {
+      applyEnhance2xPayload(payload, { silent: false, wasBuilding: true });
+    }
+    return true;
+  } catch (err) {
+    if (typeof showToast === "function") showToast(`Enhance 2×: ${err.message || err}`);
+    syncEnhance2xStatus(true);
+    return false;
+  }
+}
+
+async function cancelEnhance2xBuild() {
+  const ff = enhance2xFrameFields();
+  if (ff === null) return false;
+  const generation = String(state.enhance2xStatus?.generation || state.info?.generation || "");
+  if (!generation) return false;
+  try {
+    const payload = await postEnhance2xJson("api/enhance2x/cancel", {
+      generation,
+      ...ff,
+    });
+    applyEnhance2xPayload(payload, { silent: false, wasBuilding: true });
+    return true;
+  } catch (err) {
+    if (typeof showToast === "function") showToast(`Enhance 2×: ${err.message || err}`);
+    return false;
+  }
+}
+
+async function revokeEnhance2xCache(captured) {
+  if (!captured || enhance2xContextToken() !== captured.token) return false;
+  try {
+    const payload = await postEnhance2xJson("api/enhance2x/revoke", {
+      generation: captured.generation,
+      ...(captured.frame || {}),
+    });
+    if (enhance2xContextToken() === captured.token) {
+      applyEnhance2xPayload(payload, { silent: true, wasBuilding: false });
+      if (typeof showToast === "function") showToast("Enhance 2× cache removed");
+    }
+    return true;
+  } catch (err) {
+    if (typeof showToast === "function") showToast(`Enhance 2×: ${err.message || err}`);
+    syncEnhance2xStatus(true);
+    return false;
+  }
+}
+
+async function continueEnhanceConfirm() {
+  const captured = state.enhance2xConfirmAction;
+  closeEnhanceConfirm();
+  if (!captured) return false;
+  if (captured.mode === "revoke") return revokeEnhance2xCache(captured);
+  return startEnhance2xBuild(captured);
+}
+
+async function toggleEnhance2xBaked() {
+  const ff = enhance2xFrameFields();
+  if (ff === null) return false;
+  const st = state.enhance2xStatus;
+  if (!st?.baked) return false;
+  const next = !state.enhance2x;
+  state.enhance2x = next;
+  st.enabled = next;
+  renderEnhance2xControls();
+  if (typeof refreshTiles === "function" && (!state.plate || state.plate.focus !== null)) {
+    refreshTiles(false, { force: true });
+  }
+  if (typeof showToast === "function") {
+    showToast(next ? "Enhance 2× on (cached)" : "Enhance 2× off · Option-click ✦ to remove cache");
+  }
+  if (typeof fetch === "function") {
+    postEnhance2xJson("api/enhance2x/toggle", {
+      generation: String(st.generation || state.info?.generation || ""),
+      enabled: next,
+      ...ff,
+    }).catch(() => { syncEnhance2xStatus(true); });
+  }
+  return true;
+}
+
+async function handleEnhance2xClick(ev) {
+  if (state.quitPreparing) return false;
+  const ff = enhance2xFrameFields();
+  if (ff === null) {
+    if (typeof showToast === "function") showToast("Open a site first to use Enhance 2×");
+    return false;
+  }
+  if (!state.enhance2xStatus && typeof fetch === "function") {
+    await syncEnhance2xStatus(true);
+  }
+  const st = state.enhance2xStatus;
+  if (st?.state === "building") {
+    renderEnhance2xControls();
+    if (typeof showToast === "function") {
+      showToast(`Enhance 2× is building (${Math.round(Number(st.pct) || 0)} %)`);
+    }
+    return false;
+  }
+  if (st?.baked) {
+    if (ev?.altKey) {
+      if (st.write_allowed === false) {
+        if (typeof showToast === "function") {
+          showToast(st.reason || "Enhance 2× cache cannot be removed from this window");
+        }
+        return false;
+      }
+      return openEnhanceConfirm("revoke");
+    }
+    return toggleEnhance2xBaked();
+  }
+  if (st && st.supported === false) {
+    if (typeof showToast === "function") {
+      showToast(st.reason || "Enhance 2× is unavailable for this slide");
+    }
+    return false;
+  }
+  return openEnhanceConfirm("start");
+}
+
+function wireEnhance2x() {
+  const btn = $("zoom-enhance");
+  const cancelBtn = $("enhance-cancel");
+  const confirmDialog = $("enhance-confirm");
+  const confirmCancel = $("enhance-confirm-cancel");
+  const confirmGo = $("enhance-confirm-continue");
+
+  if (btn) {
+    btn.addEventListener?.("contextmenu", (ev) => {
+      if (!state.enhance2xStatus?.baked) return;
+      ev?.preventDefault?.();
+      ev?.stopPropagation?.();
+      if (state.enhance2xStatus.write_allowed === false) {
+        if (typeof showToast === "function") {
+          showToast(state.enhance2xStatus.reason || "Enhance 2× cache cannot be removed from this window");
+        }
+        return;
+      }
+      openEnhanceConfirm("revoke");
+    });
+  }
+  if (cancelBtn) {
+    cancelBtn.onclick = (ev) => {
+      ev?.stopPropagation?.();
+      cancelEnhance2xBuild();
+    };
+  }
+  if (confirmCancel) {
+    confirmCancel.onclick = () => closeEnhanceConfirm();
+  }
+  if (confirmGo) {
+    confirmGo.onclick = () => { continueEnhanceConfirm(); };
+  }
+  if (confirmDialog) {
+    confirmDialog.addEventListener?.("close", () => {
+      state.enhance2xConfirmAction = null;
+      confirmDialog.classList?.toggle?.("revoke", false);
+    });
+    confirmDialog.addEventListener?.("keydown", (ev) => {
+      ev?.stopPropagation?.();
+      if (ev.key === "Escape" && typeof confirmDialog.close !== "function") {
+        ev.preventDefault?.();
+        closeEnhanceConfirm();
+      }
+    });
+  }
+  renderEnhance2xControls();
+  syncEnhance2xForFrame();
 }
 
 function reopenPreservingView(preservePose = false) {
@@ -2994,6 +3447,7 @@ function scopedButton(id, disabled, reason) {
 
 function syncFrameScopedControls() {
   refreshAstromapPanel();
+  if (typeof syncEnhance2xForFrame === "function") syncEnhance2xForFrame();
   const context = activeFrameContext();
   const hasFrame = !!context;
   const chooseSite = "Choose a site first";
@@ -7302,7 +7756,7 @@ function setPlateFocus(p) {
   postSpatialReadiness();
 }
 
-const NATIVE_GESTURE_EXCLUSIONS = "#time-line, #plate-strip, #plate-back, .mac-window, #plate-view-menu, #scene-picker-menu, #shortcuts-modal, .swatch-popover, #ann-editor, #ann-recovery, #z-slider, #plate-transpose, #zoom-cluster, #zoom-max-popover";
+const NATIVE_GESTURE_EXCLUSIONS = "#time-line, #plate-strip, #plate-back, .mac-window, #plate-view-menu, #scene-picker-menu, #shortcuts-modal, .swatch-popover, #ann-editor, #ann-recovery, #z-slider, #plate-transpose, #zoom-cluster, #zoom-max-popover, #enhance-progress, #enhance-confirm";
 
 function wireNativeGestureScope() {
   let pending = false;
@@ -7453,7 +7907,7 @@ function wirePlateKeys() {
     if (state.quitPreparing || state.sceneSwitching) return;
     const pl = state.plate;
     if (!pl) return;
-    if (typeof $ === "function" && ($("lut-dialog")?.open || ($("shortcuts-modal") && !$("shortcuts-modal").hidden))) {
+    if (typeof $ === "function" && ($("lut-dialog")?.open || $("enhance-confirm")?.open || ($("shortcuts-modal") && !$("shortcuts-modal").hidden))) {
       return;
     }
     const shortcuts = window.Nd2ShortcutRouter;
@@ -7611,7 +8065,7 @@ function wireKeys() {
     const shortcuts = window.Nd2ShortcutRouter;
     if (ev.defaultPrevented) return;
     const lutDialog = typeof $ === "function" ? $("lut-dialog") : null;
-    if (lutDialog?.open) return;
+    if (lutDialog?.open || (typeof $ === "function" && $("enhance-confirm")?.open)) return;
     const shortcutModal = typeof $ === "function" ? $("shortcuts-modal") : null;
     if (shortcutModal && !shortcutModal.hidden) {
       if (ev.key === "Escape" || shortcuts?.isShortcutHelpEvent?.(ev)) {
