@@ -4,6 +4,17 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <channel>
         <title>nd2wsi-viewer</title>
         <item>
+            <title>2.7.0</title>
+            <pubDate>Fri, 01 Jan 2027 08:00:12 GMT</pubDate>
+            <sparkle:version>2.7.0</sparkle:version>
+            <sparkle:shortVersionString>2.7.0</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description><![CDATA[<h2>nd2wsi-viewer 2.7.0</h2><ul><li>Accelerated 8-bit and 16-bit histograms and Auto-contrast roughly 40x using single-pass bincount CDFs with exact numerical parity.</li><li>Sped up tile serving and ROI analytics with SIMD libjpeg-turbo JPEG encoding, fast imagecodecs PNG encoding, 8/16-bit RGB lookup tables, per-channel Zarr and batched SQLite chunk reads, zero-copy Blosc/LZ4 decoding, and vectorized float32 Astromap ROI means.</li><li>Added a stage backdrop canvas to eliminate blank tile flashes during LUT and Z/T plane changes, suppressed background pixel probes while Pixel Inspector is hidden, expanded Retina tile caching, raised Compare viewport sync to 60 FPS, and removed unused macOS Metal menu items.</li><li>Trimmed macOS and Windows bundle sizes by excluding unused Tcl/Tk, test suites, bytecode caches, and unused scientific subpackages, and added automatic hdiutil retries for macOS DMG creation.</li><li>Tested the upgrade from 2.6.20 on Windows, including annotation retention through upgrade and removal.</li></ul>
+<p><a href="https://github.com/myunghyunj/nd2wsi-viewer/releases/tag/v2.7.0">Full release notes</a></p>]]></description>
+            <enclosure url="https://github.com/myunghyunj/nd2wsi-viewer/releases/download/v2.7.0/nd2wsi-viewer-2.7.0-macos-arm64.dmg" length="116463907" type="application/octet-stream" sparkle:edSignature="mJE78C09anesY+z/b7BtCHqHtMm+Pi/tvB2T6SAQ4P2gP5/a+HdFdOlLz8yTuJ5SSgVWx1fTbFeqwVEZKfgrDw=="></enclosure>
+        </item>
+        <item>
             <title>2.6.20</title>
             <pubDate>Thu, 31 Dec 2026 00:54:23 GMT</pubDate>
             <sparkle:version>2.6.20</sparkle:version>
@@ -841,6 +852,6 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
         </item>
     </channel>
 </rss><!-- sparkle-signatures:
-edSignature: nlRU2VOEGVNRS1d16N8GrEPynbp8h6V763fSk4ZCn2r1pea/wx5Fm2m6VfXSBlQLpdpxXReos59nzFPwOPBHAA==
-length: 88457
+edSignature: EjRaJpop6/2LvfLtG+jlKPJTu41Ju7n43up+SCHh4DP+SkvB0L70fm5CSkVBDGx9EJagH8fHXDNauXIWao07Cw==
+length: 90371
 -->
