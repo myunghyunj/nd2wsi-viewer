@@ -1043,16 +1043,15 @@ def open_store(path: str | Path) -> tuple[Any, dict[str, Any]]:
     """Open a converted store, returning (zarr group, attrs dict)."""
     import zarr
 
+    from .storage.single_file import _DirectReadGroup, open_zarr_group
     from .storage.zarr_v2 import validate_zarr_v2_directory
 
     if Path(path).is_file():
-        from .storage.single_file import open_zarr_group
-
         root = _ClosableGroup(open_zarr_group(path, prefix="store.ome.zarr", mode="r"))
     else:
         store_dir = Path(filesystem_path(path))
         validate_zarr_v2_directory(store_dir)
-        root = zarr.open_group(store_dir, mode="r")
+        root = _ClosableGroup(_DirectReadGroup(zarr.open_group(store_dir, mode="r")))
     try:
         attrs = json.loads(json.dumps(dict(root.attrs)))
         if "nd2wsi" not in attrs or "multiscales" not in attrs:
@@ -1068,10 +1067,10 @@ def open_store(path: str | Path) -> tuple[Any, dict[str, Any]]:
 
 
 class _ClosableGroup:
-    """A Zarr group with an explicit lifetime for its single-file connection.
+    """A Zarr group with an explicit lifetime for its store connection.
 
     Members are looked up once per open root. A Zarr lookup re-reads the
-    member's metadata from SQLite on every call, and every tile read starts
+    member's metadata from disk/SQLite on every call, and every tile read starts
     with one. The group is read-only and a replaced pyramid always arrives
     as a new root, so the memo cannot go stale; ``close()`` drops it
     together with the connection.
@@ -1094,4 +1093,6 @@ class _ClosableGroup:
 
     def close(self, **_: Any) -> None:
         self._members.clear()
-        self._group.store.close()
+        close = getattr(getattr(self._group, "store", None), "close", None)
+        if callable(close):
+            close()

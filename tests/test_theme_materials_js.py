@@ -591,21 +591,22 @@ assert.ok(!read('translucent.html').includes('materials-v1.css'));
 # 2.6.5/2.6.6 custom channel-color (`col`), URL validation, and AppKit safety fixes,
 # 2.6.7 pywebview file-type filter / stage-follow laser delivery fixes,
 # 2.6.9 pre-1607 Windows 10 system-DPI scale fallback, 2.6.10 live LUT sync,
-# backdrop snapshot, and paint gate, and 2.6.11 AstroMapper aspect guard,
+# backdrop snapshot, and paint gate, 2.6.11 AstroMapper aspect guard,
 # query-length cap, display-loop cursor, pointer-capture safety, hidden-window
-# teardown, and SLACS calibration/hover-rect hardening; existing opacity,
-# locking and window geometry are covered by tracing tests.
+# teardown, and SLACS calibration/hover-rect hardening, and 2.7.0 Retina tile
+# cache/promotion (maxImageCacheCount: 400, maxTilesPerFrame: 16); existing
+# opacity, locking and window geometry are covered by tracing tests.
 TRACING_BASELINES = {
     "official": {
         "translucent.html": "4abe2b84b3e9ca060d51cab5a40bc655fb6836a93c75fa2b4a997f798815f237",
         "translucent-v1.css": "682a0bfe03429c544d93da6a16fe73fc381aa526878828170e3c6d852d889957",
-        "translucent-v1.js": "cce280c3a839d3f447899b9c6c9b2f1893e1c0d7720927924f3e29e4ebe90e32",
+        "translucent-v1.js": "dfde8e2abde02c77e819386432f730fe92160c3b6b09902f7a96f7625961eb1b",
         "../translucent_window.py": "07431e3155eb9daa3d951cbefa9fc85d27e156f5aef30a55e6037d184210f1d8",
     },
     "SLACS-module": {
         "translucent.html": "0d9503a25a731d116d6553c39fa089dd750f75ceb197c6de24215f4cdac96b98",
         "translucent-v1.css": "7a2456cf6418dcf98498521b7d3d1af3de5d5e99b5a25317d2acbe7ad04a33d7",
-        "translucent-v1.js": "5f8ff645c2efc641bcc9a8065009b216e8c976898b8c22a40366c89f75a5e5eb",
+        "translucent-v1.js": "e9ba7e59922dd2c9f0c0768727a8902c1eeda9d9bb541e7b0aad0770dd7205ff",
         "../translucent_window.py": "4b8c35d5273aa2677672b3df0736b27b91d53e237f9d04149063bed9d8059e66",
     },
 }

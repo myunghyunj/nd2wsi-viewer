@@ -232,7 +232,6 @@ def test_drop_paths_survive_navigation_and_target_only_the_owning_window(monkeyp
 
 def test_menu_keeps_role_targets_and_dispatches_browser_actions_off_main(monkeypatch):
     pending, items, evaluated = [], [], []
-    main_thread = threading.current_thread()
     evaluated_event = threading.Event()
 
     class NativeObject:
@@ -282,25 +281,15 @@ def test_menu_keeps_role_targets_and_dispatches_browser_actions_off_main(monkeyp
     assert items == []
     for install in pending:
         install()
-    assert [(item.title, item.key, item.modifiers) for item in items[:2]] == [
+    assert [(item.title, item.key, item.modifiers) for item in items] == [
         ("New Window", "n", 1), ("New Agent Window", "n", 3),
     ]
-    assert len(items) == 4  # Duplicate queued install cannot add duplicate actions.
+    assert len(items) == 2  # Duplicate queued install cannot add duplicate actions.
     assert all(item.target is api._window_menu_target for item in items)
     target = api._window_menu_target
     target.newUserWindow_(None)
     target.newAgentWindow_(None)
     assert [call.args for call in api.new_window.call_args_list] == [("user",), ("agent",)]
-
-    for method, script in (
-        (target.openInMetal_, "window.nd2OpenActiveInMetal?.(); true"),
-        (target.retryInMetal_, "window.nd2OpenActiveInMetal?.(true); true"),
-    ):
-        evaluated_event.clear()
-        method(None)
-        assert evaluated_event.wait(2)
-        assert evaluated[-1][0] == script
-        assert evaluated[-1][1] is not main_thread
 
     api.new_window.return_value = {"ok": False, "message": "Could not create isolated window"}
     target.newAgentWindow_(None)

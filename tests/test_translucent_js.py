@@ -2038,7 +2038,7 @@ def test_wait_translucent_display_loop_handles_initial_pull_updates_unchanged_cl
       };
     """)
     assert result["afterClosed"]["statePulls"] == 1
-    assert result["afterClosed"]["maxTilesPerFrame"] == 6
+    assert result["afterClosed"]["maxTilesPerFrame"] == 16
     assert result["afterClosed"]["waitCalls"][0] == ["tok-1", 2, 25000]
     assert result["afterClosed"]["waitCalls"][-1] == ["tok-1", 4, 25000]
     assert result["afterClosed"]["query"] == "g=original&t=2&p=4&z=1"

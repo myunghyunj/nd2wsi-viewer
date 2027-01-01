@@ -118,6 +118,9 @@ def _write_level0(
     _store_direct(src.data, arr, storage)
 
 
+_ORIG_OS_READ = os.read
+
+
 def _read_exact_into(
     fd: int,
     buf: bytearray,
@@ -127,16 +130,24 @@ def _read_exact_into(
 ) -> bool:
     """Read ``n_bytes`` sequentially into ``buf``; return False if aborted."""
     mv = memoryview(buf)
+    readv = getattr(os, "readv", None) if os.read is _ORIG_OS_READ else None
     offset = 0
     while offset < n_bytes:
         if is_aborted():
             return False
-        got = os.read(fd, min(chunk_bytes, n_bytes - offset))
-        if not got:
-            raise EOFError(f"unexpected EOF after {offset}/{n_bytes} bytes")
-        end = offset + len(got)
-        mv[offset:end] = got
-        offset = end
+        step = min(chunk_bytes, n_bytes - offset)
+        if readv is not None:
+            got_n = readv(fd, [mv[offset : offset + step]])
+            if got_n == 0:
+                raise EOFError(f"unexpected EOF after {offset}/{n_bytes} bytes")
+            offset += got_n
+        else:
+            got = os.read(fd, step)
+            if not got:
+                raise EOFError(f"unexpected EOF after {offset}/{n_bytes} bytes")
+            end = offset + len(got)
+            mv[offset:end] = got
+            offset = end
     return True
 
 

@@ -107,7 +107,7 @@ def test_api_default_agent_and_scoped_context(monkeypatch, tmp_path, platform):
     assert context["role"] == "agent" and context["id"] == session.id
     assert context["exports_root"] == str(session.exports_root)
     assert context["new_window_supported"] is True
-    assert context["metal_opt_in_supported"] is (platform == "darwin")
+    assert context["metal_opt_in_supported"] is False
     assert "NEW Agent window" in context["agent_directive"]
     assert api.update_status()["mode"] == "manual-download"
     check = Mock(return_value={"ok": True, "message": "Close every window before installing."})

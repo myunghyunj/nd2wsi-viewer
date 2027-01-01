@@ -143,7 +143,7 @@ const ShortcutRouter = window.Nd2ShortcutRouter;
 ShortcutRouter?.localizeLabels(document);
 const NativeScope = window.Nd2NativeScope;
 const VIEWPORT_PROTOCOL_VERSION = 2;
-const VIEWPORT_THROTTLE_MS = 48;
+const VIEWPORT_THROTTLE_MS = 16;
 const MAX_GROUP = 4; // the anchor and up to three linked slides
 const LANDMARKS_NEEDED = 4;
 

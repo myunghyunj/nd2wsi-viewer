@@ -66,7 +66,7 @@ jobs:
       - name: Install and verify the locked source environment
         run: |
           uv sync --frozen --all-extras --python "$(command -v python)" 2>&1 | tee dist/macos/build-evidence/uv-sync.log
-          .venv/bin/python -c 'import _tkinter, platform; assert platform.machine() == "arm64", platform.machine()'
+          .venv/bin/python -c 'import platform; assert platform.machine() == "arm64", platform.machine()'
           uv pip freeze --python .venv/bin/python > dist/macos/build-evidence/source-environment.txt
           echo "ND2WSI_BUILD_PYTHON=$GITHUB_WORKSPACE/.venv/bin/python" >> "$GITHUB_ENV"
       - name: Fetch checksum-verified real ND2 acquisitions

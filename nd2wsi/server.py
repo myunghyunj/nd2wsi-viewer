@@ -414,6 +414,13 @@ def make_handler(
         # Set once a download has sent its status line; reset per request.
         _response_started = False
 
+        def setup(self) -> None:
+            super().setup()
+            try:
+                self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            except OSError:
+                pass
+
         def version_string(self) -> str:
             return self.server_version
 

@@ -1422,11 +1422,78 @@ function imageToViewerElementPoint(point) {
 
 function buildViewer() {
   const tileLoadFailedToast = debounceToast("some tiles failed to load");
+  const backdrop = typeof document !== "undefined" && typeof document.getElementById === "function"
+    ? document.getElementById("stage-backdrop")
+    : null;
+  let backdropVisible = false;
+  let lastBackdropPose = null;
+  const readBackdropPose = () => {
+    const vp = state.viewer?.viewport;
+    if (!vp) return null;
+    const c = vp.getCenter?.(true);
+    const z = vp.getZoom?.(true);
+    const r = typeof vp.getRotation === "function" ? vp.getRotation(true) : 0;
+    const f = typeof vp.getFlip === "function" ? Boolean(vp.getFlip()) : false;
+    const s = vp.getContainerSize?.();
+    return { cx: c?.x, cy: c?.y, z, r, f, sx: s?.x, sy: s?.y };
+  };
+  const backdropPoseChanged = (a, b) => {
+    if (!a || !b) return a !== b;
+    return a.cx !== b.cx || a.cy !== b.cy || a.z !== b.z ||
+      a.r !== b.r || a.f !== b.f || a.sx !== b.sx || a.sy !== b.sy;
+  };
+  const clearStageBackdrop = () => {
+    if (backdrop) {
+      backdrop.hidden = true;
+      if (backdropVisible) {
+        const ctx = typeof backdrop.getContext === "function" ? backdrop.getContext("2d") : null;
+        if (ctx && backdrop.width > 0 && backdrop.height > 0) {
+          ctx.clearRect(0, 0, backdrop.width, backdrop.height);
+        }
+      }
+    }
+    backdropVisible = false;
+  };
+  const captureStageBackdrop = (_item, meta) => {
+    if (!backdrop) return false;
+    if (backdropVisible) {
+      if (backdropPoseChanged(lastBackdropPose, readBackdropPose())) {
+        clearStageBackdrop();
+        if (meta?.hadPainted === false) return false;
+      } else {
+        return true;
+      }
+    } else if (meta?.hadPainted === false) {
+      return false;
+    }
+    const ctx = typeof backdrop.getContext === "function" ? backdrop.getContext("2d") : null;
+    const src = state.viewer?.drawer?.canvas;
+    if (!ctx || !src || !(src.width > 0 && src.height > 0)) return false;
+    try {
+      if (backdrop.width !== src.width) backdrop.width = src.width;
+      if (backdrop.height !== src.height) backdrop.height = src.height;
+      ctx.clearRect(0, 0, backdrop.width, backdrop.height);
+      ctx.drawImage(src, 0, 0);
+      backdrop.hidden = false;
+      backdropVisible = true;
+      lastBackdropPose = readBackdropPose();
+      return true;
+    } catch (_) {
+      backdropVisible = true;
+      clearStageBackdrop();
+      return false;
+    }
+  };
+
   state.tileRefreshGate = typeof window.Nd2ViewerGeometry?.createTileRefreshGate === "function"
     ? window.Nd2ViewerGeometry.createTileRefreshGate({
       getItem: () => state.viewer?.world?.getItemAt?.(0),
       getViewer: () => state.viewer,
+      onBeforeReset: captureStageBackdrop,
       onPaintComplete: (painted, meta) => {
+        if (painted !== null && !meta?.timedOut) {
+          clearStageBackdrop();
+        }
         if (
           painted !== null &&
           !meta?.timedOut &&
@@ -1437,7 +1504,10 @@ function buildViewer() {
           flushNavigatorTiles();
         }
       },
-      onActiveTileError: () => tileLoadFailedToast(),
+      onActiveTileError: () => {
+        clearStageBackdrop();
+        tileLoadFailedToast();
+      },
       setTimer: typeof setTimeout === "function" ? setTimeout : null,
       clearTimer: typeof clearTimeout === "function" ? clearTimeout : null,
       stallTimeoutMs: 2000,
@@ -1467,11 +1537,11 @@ function buildViewer() {
     imageSmoothingEnabled: true,
     crossOriginPolicy: false,
     drawer: "canvas",
-    // bound the work a tile refresh can queue: at most six tile requests in
-    // flight and a small decoded-tile cache, so LUT drags stay cheap
+    // Keep at most six tile requests in flight while retaining enough decoded
+    // tiles to hold a full 256x256-tiled 5K Retina viewport without thrashing.
     imageLoaderLimit: 6,
-    maxTilesPerFrame: 6,
-    maxImageCacheCount: 120,
+    maxTilesPerFrame: 16,
+    maxImageCacheCount: 400,
   });
   state.viewer = viewer;
 
@@ -1501,9 +1571,13 @@ function buildViewer() {
   viewer.world?.addHandler?.("remove-item", onWorldRemoveItem);
   syncTrackedTileItem();
   window.addEventListener?.("pagehide", () => {
+    clearStageBackdrop();
     detachTrackedTileItem();
     viewer.world?.removeHandler?.("add-item", onWorldAddItem);
     viewer.world?.removeHandler?.("remove-item", onWorldRemoveItem);
+    try {
+      viewer.destroy?.();
+    } catch (_) {}
   }, { once: true });
 
   viewer.addHandler("canvas-key", (event) => {
@@ -1513,6 +1587,7 @@ function buildViewer() {
     if (original?.isComposing || original?.keyCode === 229) event.preventDefaultAction = true;
   });
   viewer.addHandler("open", () => {
+    clearStageBackdrop();
     syncTrackedTileItem();
     applyDesiredDisplayTransform(false);
     if (state.initialViewHandoff) {
@@ -1537,6 +1612,11 @@ function buildViewer() {
     scheduleViewportState();
   });
   viewer.addHandler("update-viewport", () => {
+    const pose = readBackdropPose();
+    if (backdropVisible && backdropPoseChanged(lastBackdropPose, pose)) {
+      clearStageBackdrop();
+    }
+    lastBackdropPose = pose;
     refreshAnnotationsForViewport();
     moveRoiOverlay();
     updateScalebar(state.plate && state.plate.focus === null ? plateCellZoom() : null);
@@ -2577,13 +2657,13 @@ function renderPixelInspector() {
   }
 
   const coords = fmtInt(cursor.x) + " , " + fmtInt(cursor.y);
-  const parts = pixelValueParts(result);
   $("pos-px").textContent = coords;
   $("pos-px").title = coords;
 
   hud.hidden = !state.pixel.hudVisible;
   if (!state.pixel.hudVisible) return;
 
+  const parts = pixelValueParts(result);
   $("pixel-hud-coord").textContent = coords + " px";
   const um = result && Array.isArray(result.um) ? result.um : null;
   const ps = pixelSize();
@@ -2640,11 +2720,12 @@ function positionPixelHud(point) {
 }
 
 function queuePixelProbe(x, y) {
+  if (!state.pixel.hudVisible) return;
   frameRequests.pixels.queue(x, y);
 }
 
 function invalidatePixelProbe(requeue = true) {
-  frameRequests.pixels.invalidate(requeue);
+  frameRequests.pixels.invalidate(Boolean(requeue && state.pixel.hudVisible));
 }
 
 function togglePixelInspector() {
@@ -2655,6 +2736,11 @@ function togglePixelInspector() {
     return;
   }
   state.pixel.hudVisible = !state.pixel.hudVisible;
+  if (state.pixel.hudVisible && state.pixel.cursor) {
+    queuePixelProbe(state.pixel.cursor.x, state.pixel.cursor.y);
+  } else if (!state.pixel.hudVisible) {
+    invalidatePixelProbe(false);
+  }
   renderPixelInspector();
   if (state.pixel.hudVisible && !state.pixel.cursor) {
     showToast("Pixel Inspector on — move over the slide");
@@ -6108,7 +6194,7 @@ async function copyPlainText(text) {
    calibration; otherwise the shell uses normalized slide coordinates. */
 
 const VIEWPORT_PROTOCOL_VERSION = 2;
-const VIEWPORT_EMIT_MS = 50;
+const VIEWPORT_EMIT_MS = 16;
 
 function spatialIdentity() {
   const gate = state.viewportRelay.commandGate;

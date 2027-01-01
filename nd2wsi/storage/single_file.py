@@ -656,14 +656,19 @@ class SQLiteStore(Store):
                 raise RuntimeError("nested SQLiteStore batches are not supported")
             connection.execute("BEGIN IMMEDIATE")
             self._in_batch = True
+            wrote = False
             try:
+                before_seq = self._mutation_seq
                 yield self
+                wrote = self._mutation_seq != before_seq
                 connection.commit()
             except BaseException:
                 connection.rollback()
                 raise
             finally:
                 self._in_batch = False
+                if wrote:
+                    _bump_path_mutation(self.path)
 
     def _write(self, sql: str, parameters: tuple) -> None:
         with self._lock:
@@ -671,11 +676,11 @@ class SQLiteStore(Store):
             self._check_writable()
             if self._in_batch:
                 connection.execute(sql, parameters)
+                self._mutation_seq += 1
             else:
                 with self.batch():
                     connection.execute(sql, parameters)
-            self._mutation_seq += 1
-            _bump_path_mutation(self.path)
+                    self._mutation_seq += 1
 
     def write_bytes(self, key: str, payload: bytes | bytearray | memoryview) -> None:
         key = self._key(key)
@@ -729,6 +734,22 @@ class SQLiteStore(Store):
             return self._read_bytes(key)
         except FileNotFoundError:
             return None
+
+    def _read_many_chunks(self, keys: list[str]) -> dict[str, bytes]:
+        """Batch-fetch multiple whole entries on one connection checkout."""
+        if not keys:
+            return {}
+        full_to_rel = {self._key(k): k for k in keys}
+        placeholders = ",".join("?" for _ in full_to_rel)
+        sql = f"SELECT key, value FROM entries WHERE key IN ({placeholders})"
+        with self._read_conn() as connection:
+            rows = connection.execute(sql, tuple(full_to_rel)).fetchall()
+        out: dict[str, bytes] = {}
+        for full_key, val in rows:
+            if not isinstance(val, bytes):
+                raise ValueError("single-file cache entry is not a BLOB")
+            out[full_to_rel[full_key]] = val
+        return out
 
     def get_sync(self, key: str, *, prototype=None, byte_range=None) -> Buffer | None:
         prototype = prototype or default_buffer_prototype()
@@ -1114,10 +1135,24 @@ class _DirectReadArray:
     def _make_reader(self) -> ZarrV2RegionReader | None:
         array = self._array
         store = array.store
-        if not isinstance(store, SQLiteStore):
-            return None
-        reader = ZarrV2RegionReader.open(array.path, store._read_chunk, _spread_decodes)
-        return reader if reader is not None and reader.shape == tuple(array.shape) else None
+        if isinstance(store, SQLiteStore):
+            reader = ZarrV2RegionReader.open(
+                array.path, store._read_chunk, _spread_decodes, fetch_many=store._read_many_chunks
+            )
+            return reader if reader is not None and reader.shape == tuple(array.shape) else None
+        store_root = getattr(store, "root", None)
+        if store_root is not None:
+            root_path = Path(filesystem_path(store_root))
+
+            def _fetch_dir(rel: str) -> bytes | None:
+                try:
+                    return (root_path / rel).read_bytes()
+                except FileNotFoundError:
+                    return None
+
+            reader = ZarrV2RegionReader.open(array.path, _fetch_dir, _spread_decodes)
+            return reader if reader is not None and reader.shape == tuple(array.shape) else None
+        return None
 
 
 class _DirectReadGroup:

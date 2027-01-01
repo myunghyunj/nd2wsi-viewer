@@ -379,7 +379,7 @@ def _store_generation_token(arr: Any, x: int, y: int) -> Any:
                 cpath = Path(store_root) / arr_path / f"0{sep}{cy}{sep}{cx}"
                 try:
                     st = cpath.stat()
-                    chunk_sig = (int(st.st_size), int(st.st_mtime_ns))
+                    chunk_sig = (int(st.st_size), int(st.st_mtime_ns), int(st.st_ctime_ns))
                     break
                 except OSError:
                     continue
@@ -396,6 +396,30 @@ def _store_generation_token(arr: Any, x: int, y: int) -> Any:
     return ("obj", type(arr).__qualname__, mutation_token)
 
 
+def _read_missing_channels(
+    arr: Any, missing: list[int], total_c: int, x: int, y: int, w: int, h: int
+) -> np.ndarray:
+    """Read only ``missing`` channel indices for ``[y:y+h, x:x+w]`` in one call when possible."""
+    _, H, W = arr.shape
+    x0, y0 = max(0, x), max(0, y)
+    x1, y1 = min(W, x + w), min(H, y + h)
+    if x1 <= x0 or y1 <= y0:
+        return np.zeros((len(missing), 0, 0), dtype=arr.dtype)
+    if len(missing) == total_c:
+        return np.asarray(arr[:, y0:y1, x0:x1])
+    if len(missing) == 1:
+        plane = np.asarray(arr[missing[0], y0:y1, x0:x1])
+        return plane[np.newaxis, ...] if plane.ndim == 2 else plane
+    try:
+        sub = np.asarray(arr[missing, y0:y1, x0:x1])
+        if sub.shape == (len(missing), y1 - y0, x1 - x0):
+            return sub
+    except (IndexError, TypeError, ValueError, NotImplementedError):
+        pass
+    full = np.asarray(arr[:, y0:y1, x0:x1])
+    return full[missing]
+
+
 def _read_cached_tile_region(
     root: Any,
     attrs: dict[str, Any],
@@ -406,6 +430,7 @@ def _read_cached_tile_region(
     y: int,
     w: int,
     h: int,
+    channels: Sequence[int] | None = None,
 ) -> np.ndarray:
     arr = root[level_path]
     life = getattr(arr, "_life", None)
@@ -421,6 +446,21 @@ def _read_cached_tile_region(
     if isinstance(arr, np.ndarray) or type(arr).__name__ == "_ArrayLevel":
         return _read_region(root, level_path, x, y, w, h)
 
+    total_c, H, W = (int(v) for v in arr.shape)
+    x0, y0 = max(0, x), max(0, y)
+    x1, y1 = min(W, x + w), min(H, y + h)
+    rh, rw = max(0, y1 - y0), max(0, x1 - x0)
+    if rh == 0 or rw == 0:
+        return np.zeros((total_c, 0, 0), dtype=arr.dtype)
+
+    if channels is None:
+        needed = list(range(total_c))
+    else:
+        needed = sorted({int(ci) % total_c if -total_c <= int(ci) < 0 else int(ci)
+                         for ci in channels if -total_c <= int(ci) < total_c})
+        if not needed:
+            return np.zeros((total_c, rh, rw), dtype=arr.dtype)
+
     meta = attrs.get("nd2wsi") or {}
     h_corr = meta.get("h_correction")
     h_token = repr(h_corr) if h_corr is not None else None
@@ -432,12 +472,37 @@ def _read_cached_tile_region(
         meta.get("dtype"),
     )
     store_token = _store_generation_token(arr, x, y)
-    key = (id(arr), store_token, attrs_token, str(level_path), int(ty), int(tx), int(w), int(h))
-    hit = _RAW_CHUNK_CACHE.get(key, owner_obj=arr)
-    if hit is not None:
-        return hit
-    region = _read_region(root, level_path, x, y, w, h)
-    return _RAW_CHUNK_CACHE.put(key, region, owner_obj=arr)
+    # Raw zarr.Group creates a fresh Array wrapper on every __getitem__; bind
+    # cache ownership to root so entries stay live across requests while dict
+    # roots keep binding to the level object for direct invalidate(lvl) calls.
+    owner = arr if isinstance(root, dict) else root
+    base_key = (id(owner), store_token, attrs_token, str(level_path), int(ty), int(tx), int(w), int(h))
+
+    planes: dict[int, np.ndarray] = {}
+    missing: list[int] = []
+    for ci in needed:
+        hit = _RAW_CHUNK_CACHE.get((*base_key, ci), owner_obj=owner)
+        if hit is not None:
+            planes[ci] = hit
+        else:
+            missing.append(ci)
+
+    if missing:
+        fetched = _read_missing_channels(arr, missing, total_c, x, y, w, h)
+        # If all channels were fetched together on a dict-backed custom level,
+        # also populate any unrequested channels already returned in ``fetched``.
+        if len(missing) == total_c:
+            for ci in range(total_c):
+                planes[ci] = _RAW_CHUNK_CACHE.put((*base_key, ci), fetched[ci], owner_obj=owner)
+        else:
+            for slot, ci in enumerate(missing):
+                planes[ci] = _RAW_CHUNK_CACHE.put((*base_key, ci), fetched[slot], owner_obj=owner)
+
+    sample_plane = planes[needed[0]]
+    out = np.empty((total_c, sample_plane.shape[0], sample_plane.shape[1]), dtype=sample_plane.dtype)
+    for ci in needed:
+        out[ci] = planes[ci]
+    return out
 
 
 # Gamma lookup tables for 8/16-bit channels. A table holds, for every code the
@@ -448,11 +513,13 @@ def _read_cached_tile_region(
 # NEP 50 and would change the arithmetic precision.
 _GAMMA_LUT_DTYPES = (np.dtype(np.uint8), np.dtype(np.uint16))
 _GAMMA_LUT_CAPACITY = 32  # at most 32 x 256 KiB float32 uint16 tables = 8 MiB
+_RGB_LUT_CAPACITY = 32
 _GAMMA_LUT_BUILD_RATIO = 4  # build only when the region has >= codes / 4 pixels
 _PY_REALS = (int, float)
 # Python windows strictly inside this bound stay finite in float32 working math.
 _FLOAT32_SAFE_BOUND = 3e38
 _gamma_luts: OrderedDict[tuple, tuple[np.ndarray, bool]] = OrderedDict()
+_rgb_luts: OrderedDict[tuple, np.ndarray] = OrderedDict()
 _gamma_lut_lock = threading.Lock()
 
 
@@ -500,9 +567,32 @@ def _gamma_lut(dtype: np.dtype, lo, hi, gamma, build: bool) -> tuple[np.ndarray,
     return entry
 
 
+def _rgb_lut(dtype: np.dtype, lo, hi, gamma, build: bool) -> np.ndarray | None:
+    """Cached uint8 RGB component lookup table reproducing per-pixel display math bit for bit."""
+    key = (dtype.str, _lut_key_part(lo), _lut_key_part(hi), _lut_key_part(gamma))
+    with _gamma_lut_lock:
+        table = _rgb_luts.get(key)
+        if table is not None:
+            _rgb_luts.move_to_end(key)
+            return table
+    if not build:
+        return None
+    codes = np.arange(np.iinfo(dtype).max + 1, dtype=dtype)
+    v = _windowed(codes, lo, hi, gamma, False, np.float32)
+    table = (v * 255).astype(np.uint8)
+    table.setflags(write=False)
+    with _gamma_lut_lock:
+        _rgb_luts[key] = table
+        _rgb_luts.move_to_end(key)
+        while len(_rgb_luts) > _RGB_LUT_CAPACITY:
+            _rgb_luts.popitem(last=False)
+    return table
+
+
 def _clear_gamma_lut_cache() -> None:
     with _gamma_lut_lock:
         _gamma_luts.clear()
+        _rgb_luts.clear()
 
 
 def _bounded_real(x) -> bool:
@@ -549,6 +639,7 @@ def composite(
     # Float32 would collapse adjacent 32-bit integer counts above 2**24
     # before the display window is applied.
     working_dtype = np.float64 if floating or region.dtype.itemsize >= 4 else np.float32
+    exact = type(region) is np.ndarray
 
     if rgb:
         # RGB components keep their physical R/G/B slots, not fluorescence
@@ -556,13 +647,40 @@ def composite(
         # hiding one leaves the other two unchanged. Defaults remain identity
         # for an 8-bit colour acquisition.
         out = np.zeros((h, w, 3), dtype=np.uint8)
+        rgb_lut_dtype = exact and region.dtype in _GAMMA_LUT_DTYPES
+        rgb_lut_build = rgb_lut_dtype and (
+            region.dtype == np.dtype(np.uint8)
+            or h * w * _GAMMA_LUT_BUILD_RATIO >= np.iinfo(region.dtype).max + 1
+        )
         for ci in channels:
             lo, hi = windows[ci]
+            gamma = gammas[ci]
+            if (
+                exact
+                and region.dtype == np.dtype(np.uint8)
+                and (lo == 0 or lo == 0.0)
+                and (hi == 255 or hi == 255.0)
+                and (gamma == 1 or gamma == 1.0)
+                and type(lo) in _PY_REALS
+                and type(hi) in _PY_REALS
+                and type(gamma) in _PY_REALS
+            ):
+                out[..., ci] = region[ci]
+                continue
+            python_scalars = type(lo) in _PY_REALS and type(hi) in _PY_REALS and type(gamma) in _PY_REALS
+            rgb_table = (
+                _rgb_lut(region.dtype, lo, hi, gamma, rgb_lut_build)
+                if rgb_lut_dtype and python_scalars
+                else None
+            )
+            if rgb_table is not None:
+                out[..., ci] = rgb_table[region[ci]]
+                continue
             span = (hi - lo if hi > lo else 1.0) if floating else max(hi - lo, 1e-6)
             v = (region[ci].astype(working_dtype) - lo) / span
             np.clip(v, 0, 1, out=v)
-            if gammas[ci] != 1.0:
-                v **= 1.0 / gammas[ci]
+            if gamma != 1.0:
+                v **= 1.0 / gamma
             out[..., ci] = (v * 255).astype(np.uint8)
         return out
 
@@ -582,7 +700,6 @@ def composite(
     # broadcast them, a planar setitem would silently drop them) run the dense
     # accumulation, the pre-planar code, unchanged. Every production caller
     # passes an exact ndarray.
-    exact = type(region) is np.ndarray
     lut_dtype = exact and not white_is_zero and region.dtype in _GAMMA_LUT_DTYPES
     lut_build = lut_dtype and h * w * _GAMMA_LUT_BUILD_RATIO >= np.iinfo(region.dtype).max + 1
     integer = region.dtype.kind in "biu"
@@ -658,7 +775,9 @@ def render_tile(
     if x >= lw or y >= lh or tx < 0 or ty < 0:
         raise KeyError("tile out of range")
     w, h = min(tile, lw - x), min(tile, lh - y)
-    region = _read_cached_tile_region(root, attrs, lv["path"], tx, ty, x, y, w, h)
+    region = _read_cached_tile_region(
+        root, attrs, lv["path"], tx, ty, x, y, w, h, channels=channels
+    )
     windows, colors = display_params(attrs, col=col)
     windows, gammas = parse_windows(win, windows)
     img = composite(region, channels, windows, colors, meta["rgb"], gammas,
@@ -698,6 +817,8 @@ def compute_histograms(
     sampled extremes. Auto has a robust display window and a separate fitted histogram. The
     full histogram and native integer peaks remain available for inspection.
     """
+    from .contrast import auto_window_from_bincount
+
     meta = attrs["nd2wsi"]
     levels = meta["levels"]
     pick = levels[0]
@@ -754,6 +875,60 @@ def compute_histograms(
         or np.issubdtype(data.dtype, np.floating)
     )
     dtype = display_dtype if is_float_display else stored_dtype
+
+    fast_uint = (
+        not is_float_display
+        and data.dtype in _GAMMA_LUT_DTYPES
+        and dtype in _GAMMA_LUT_DTYPES
+        and data.size > 0
+    )
+    if fast_uint:
+        max_code = int(np.iinfo(dtype).max)
+        bcs = [np.bincount(data[ci].ravel(), minlength=max_code + 1) for ci in range(data.shape[0])]
+        rgb_window = (
+            auto_window_from_bincount(sum(bcs[1:], bcs[0].copy()), dtype=dtype, rgb=True)
+            if meta.get("rgb") and bcs
+            else None
+        )
+        limits = np.iinfo(dtype)
+        vmin, vmax = float(limits.min), float(limits.max)
+        out = []
+        for ci, bc in enumerate(bcs):
+            nz = np.flatnonzero(bc)
+            detail_counts = bc[nz]
+            values = nz.astype(data.dtype)
+            dmin = float(int(nz[0])) if nz.size else 0.0
+            dmax = float(int(nz[-1])) if nz.size else 1.0
+            auto_low, auto_high = rgb_window or auto_window_from_bincount(
+                bc, dtype=dtype, background_mode=meta.get("kind") != "plate"
+            )
+            auto_min = min(dmin, auto_low)
+            auto_max = max(auto_high, min(dmax, auto_min + (auto_high - auto_min) * 1.3))
+            auto_min = max(vmin, auto_min)
+            auto_max = min(vmax, auto_max)
+            auto_counts, _ = np.histogram(
+                nz, bins=bins, range=(auto_min, auto_max), weights=detail_counts
+            )
+            counts, _ = np.histogram(
+                nz, bins=bins, range=(vmin, vmax), weights=detail_counts
+            )
+            out.append(
+                {
+                    "bins": [int(c) for c in counts],
+                    "vmin": vmin,
+                    "vmax": vmax,
+                    "level": pick["path"],
+                    "detail": {"values": values.tolist(), "counts": detail_counts.tolist()},
+                    "autoWindow": {"lo": auto_low, "hi": auto_high},
+                    "autoHistogram": {
+                        "bins": [int(c) for c in auto_counts],
+                        "vmin": auto_min,
+                        "vmax": auto_max,
+                    },
+                }
+            )
+        return out
+
     rgb_window = auto_window(data, dtype=dtype, rgb=True) if meta.get("rgb") else None
     out = []
     for ci in range(data.shape[0]):
