@@ -84,6 +84,37 @@ def test_tile_url_prefixes_base_url_and_reads_a_query_function_per_request():
     assert out["reads"] == 3
 
 
+def test_tile_bounds_doubles_source_dimensions_on_finest_enhance_2x_tiles():
+    out = run("""
+      class Rect{constructor(x,y,w,h){this.x=x;this.y=y;this.width=w;this.height=h;}}
+      let q='?c=0';
+      const src=geometry.makeTileSource({info,OSD:{Point,Rect},query:()=>q});
+      const normOff=src.getTileBounds(3,1,0,false);
+      const srcOff=src.getTileBounds(3,1,0,true);
+      const edgeOff=src.getTileBounds(3,4,1,true);
+      q='?c=0&enhance=2x';
+      const normOn=src.getTileBounds(3,1,0,false);
+      const srcOn=src.getTileBounds(3,1,0,true);
+      const edgeOn=src.getTileBounds(3,4,1,true);
+      const coarseOn=src.getTileBounds(2,1,0,true);
+      return {
+        isRect: srcOn instanceof Rect,
+        normOff, srcOff, edgeOff,
+        normOn, srcOn, edgeOn, coarseOn,
+      };
+    """)
+    assert out["isRect"] is True
+    assert out["normOff"] == pytest.approx({"x": 256 / 1092, "y": 0.0, "width": 256 / 1092, "height": 256 / 1092})
+    assert out["normOn"] == pytest.approx(out["normOff"])
+    assert out["srcOff"] == {"x": 0, "y": 0, "width": 256, "height": 256}
+    assert out["srcOn"] == {"x": 0, "y": 0, "width": 512, "height": 512}
+    # Edge tile at x=4 (1092 - 1024 = 68 px wide), y=1 (500 - 256 = 244 px high)
+    assert out["edgeOff"] == {"x": 0, "y": 0, "width": 68, "height": 244}
+    assert out["edgeOn"] == {"x": 0, "y": 0, "width": 136, "height": 488}
+    # Overview levels are not 2x super-sampled
+    assert out["coarseOn"] == {"x": 0, "y": 0, "width": 256, "height": 256}
+
+
 @pytest.mark.parametrize("flip", [False, True])
 def test_point_conversions_mirror_x_only_when_the_viewport_is_flipped(flip):
     out = run(f"""

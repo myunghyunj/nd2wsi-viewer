@@ -35,6 +35,31 @@
           Math.ceil(levels[l].height / info.tileSize)
         );
       },
+      getTileBounds: function (l, x, y, isSource) {
+        const makeRect = (rx, ry, rw, rh) =>
+          typeof OSD?.Rect === "function"
+            ? new OSD.Rect(rx, ry, rw, rh)
+            : { x: rx, y: ry, width: rw, height: rh };
+        const lv = levels[l];
+        const px = x * info.tileSize;
+        const py = y * info.tileSize;
+        const sx = Math.max(0, Math.min(info.tileSize, lv.width - px));
+        const sy = Math.max(0, Math.min(info.tileSize, lv.height - py));
+        if (isSource) {
+          const mult =
+            l === levels.length - 1 &&
+            /(?:^|[?&])enhance=2x(?:&|$)/.test(String(suffix() || ""))
+              ? 2
+              : 1;
+          return makeRect(0, 0, sx * mult, sy * mult);
+        }
+        return makeRect(
+          px / lv.width,
+          py / lv.width,
+          sx / lv.width,
+          sy / lv.width
+        );
+      },
       getTileUrl: function (l, x, y) {
         return baseUrl + "api/tile/" + levels[l].path + "/" + x + "/" + y + ".jpg" + suffix();
       },

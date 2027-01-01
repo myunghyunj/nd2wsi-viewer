@@ -21,9 +21,9 @@
 
 ## Recent updates
 
-- **[Custom max zoom limit, full-chroma native tiles, and Enhance 2× toggle (2.8.0)](docs/release-notes-2.8.0.md).** Click the status-bar **Zoom** readout to set and save a maximum zoom ceiling (`100–800 %`, with `400 %` / `600 %` / `800 %` presets), serve finest-level JPEG tiles with full `4:4:4` chroma so red and blue channels stay crisp at high magnification, and add a display-only **Enhance 2×** diamond toggle (`✦`, off by default) in the bottom-right zoom controls while keeping raw pixel probes, Astromap measurements, and exports unchanged.
-- **[Faster rendering, smoother navigation, and leaner bundles (2.7.0)](docs/release-notes-2.7.0.md).** Speed up 8/16-bit histograms and Auto-contrast ~40×, accelerate SIMD JPEG/PNG tile encoding and per-channel Zarr/SQLite chunk reads, eliminate blank flashes on LUT and plane changes with a stage backdrop, stop background pixel probes when Pixel Inspector is hidden, remove unused macOS Metal menu items, and trim packaged app size across macOS and Windows.
-- **[Digital zoom parity on 2D slides (2.6.20)](docs/release-notes-2.6.20.md).** Allow 2D slides and stitched ND2 scans to zoom up to 4 screen pixels per image pixel across Retina macOS and Windows displays, lifting the Retina Mac zoom ceiling without excessive super-zoom while keeping 8× magnification for single-field plates.
+- **[Max zoom limit, 4:4:4 chroma, and Enhance 2× (2.8.0)](docs/release-notes-2.8.0.md).** Set a saved `100–800 %` zoom ceiling from the status-bar **Zoom** readout, serve `Level 0` tiles in full `4:4:4` chroma, and toggle display-only **Enhance 2×** (`✦`) without altering pixel readouts or exports.
+- **[Faster rendering and leaner bundles (2.7.0)](docs/release-notes-2.7.0.md).** Accelerate 16-bit histograms ~40× and SIMD tile encoding 3–5×, remove LUT/plane blank flashes, and trim packaged app size by 16 %.
+- **[Digital zoom parity on 2D slides (2.6.20)](docs/release-notes-2.6.20.md).** Allow 2D slides and stitched ND2 scans to zoom up to 4 screen pixels per image pixel across Retina macOS and Windows displays.
 
 <p align="center">
   <img src="docs/overview-sdpc.png" alt="Brightfield SVS slide with Slide Info in the light appearance" width="50%"><img src="docs/overview-nd2.png" alt="Fluorescence ND2 image with Channels &amp; LUTs in the dark appearance" width="50%">
@@ -61,10 +61,11 @@ These display controls leave source pixels unchanged.
 
 ### High-magnification zoom & Enhance 2×
 
-- **Configurable max zoom ceiling (`100–800 %`).** Click the status-bar **Zoom** readout to set and persist your preferred zoom limit (`400 %`, `600 %`, or `800 %` presets, or any custom percentage from `100 %` to `800 %`), enforced consistently in device pixels across macOS Retina (`2×`) and `1×` Windows displays.
-- **Full-chroma `4:4:4` native tiles.** Finest-level (`Level 0`) JPEG tiles encode with `4:4:4` chroma (`subsampling=0`) by default, eliminating the `2×2` red and blue chroma blur that standard `4:2:0` subsampling introduces on `CY3` and `DAPI` channels at `200–800 %` zoom without altering source data or overview speed.
-- **Display-only Enhance 2× (`✦`).** Toggle the four-point diamond button (`✦`, **off by default**) at the bottom of the floating zoom controls (`+` / `−` / `⌾` / `✦`) for high-zoom visual inspection of widefield and Expansion Microscopy (ExM) scans. Active fluorescence channels apply sub-diffraction single-pixel shot-noise suppression (`σ = 0.60 px`), SNR-gated 16-bit linear-photon damped Richardson-Lucy optical PSF restoration (`σ ≈ 0.85 px`, 4 iterations), and `2×` bicubic super-sampling (`512 × 512 → 1024 × 1024`) across seamless `8 px` chunk-cached tile halos, while transmitted brightfield (`BF` / `DIC`) and RGB pathology slides use halo-free edge sharpening.
-- **Zero disk inflation & strict quantitative isolation.** Enhancing only the active viewport tiles adds `0 GB` on disk and preserves native pixel coordinates (whereas offline `2×` / `4×` whole-slide upscaling inflates multi-GB `.nd2` scans `4×`–`16×` and shifts ROI coordinates). **Pixel Inspector (`I`)**, **Astromap** CSV measurements, and **Export** (**ND2**, **OME-TIFF**, **PNG / JPEG**) remain completely isolated from `Enhance 2×` and always read unmodified source pixels.
+![600% split comparison of Standard tiles and Enhance 2× with the Max Zoom popover and diamond toggle](docs/enhance-2x.png)
+
+- Click **Zoom** in the status bar to save your max zoom limit (`100–800 %`), with full `4:4:4` chroma on `Level 0` tiles so red and blue channels stay sharp.
+- Toggle **`✦` (`Enhance 2×`, off by default)** in the bottom-right zoom controls for live PSF restoration and `2×` super-sampling at high zoom (`0 GB` extra disk).
+- Display-only: **Pixel Inspector (`I`)**, **Astromap**, and **ND2 / OME-TIFF / PNG / JPEG** exports always read unmodified source pixels.
 
 ### Z-stacks, time series and plates
 
@@ -112,15 +113,9 @@ raw **ND2 / TIFF** exports and pixel readouts always keep the original values.
 
 ## Performance benchmarks
 
-Representative measurements across the local tile server, `.nd2svs` pyramid pipeline, and desktop viewer (`2.7.0`–`2.8.0`):
+![Rendering, cache build, Enhance 2×, and bundle footprint benchmarks](docs/performance-benchmarks.png)
 
-| Pipeline stage | Result | Implementation |
-| --- | --- | --- |
-| **8/16-bit LUT histograms & Auto-contrast** | **~40× faster** (`~180 ms → ~4.3 ms` on a `4 MPx` 4-channel `uint16` sample) | Single-pass `np.bincount` cumulative histograms with bit-exact `float64` parity |
-| **Whole-slide `.nd2svs` viewing cache build** | **~23 s** (`~185 MB/s` on a `4.2 GB`, `20,351 × 27,842 px` / `567 MPx` 4-channel `uint16` stitched ND2 scan) | Coalesced sequential `os.readv` reads, zero-copy Blosc/LZ4 chunk codecs, batched SQLite commits, and live `Level 0` reads without duplicating raw source data |
-| **Native tile compositing & `4:4:4` JPEG / PNG encode** | **3–5× faster** cold tiles; **`0 ms` disk I/O** on warm LUT drags or `Enhance 2×` toggles | Bounded per-channel raw chunk cache, precomputed 8/16-bit RGB lookup tables, batched SQLite `IN` queries, `TCP_NODELAY`, and zero-copy SIMD `libjpeg-turbo` (`4:4:4` on `Level 0`, `4:2:0` on overviews) / `imagecodecs` PNG |
-| **Real-time `Enhance 2×` (`✦`) optical restoration** | **~6× faster** than `scipy.ndimage` spline super-sampling (`~215 ms` vs. `~1.35 s` per `512 → 1024 px` 4-channel tile; `~130 KB` `4:4:4` tile; **`0 GB` extra disk**) | Separable `float32` (`[0.18, 0.64, 0.18]`) damped Richardson-Lucy PSF restoration, chunk-aligned `8 px` halo stitching, and SIMD `BICUBIC` resampling on active viewport tiles only |
-| **Viewport responsiveness & app bundle footprint** | **`0` blank flashes** on LUT/Z/T transitions; **`0` idle `/api/pixel` probes**; **`16 ms`** linked Compare sync; **`-16 %` macOS DMG** (`128.8 MB → 108.2 MB`) | Persistent `#stage-backdrop` canvas snapshot, inspector-gated pixel probing, `400`-tile Retina cache (`16` tiles/frame), vectorized `float32` Astromap ROI statistics, and pruned transitive runtime dependencies |
+Measured on 4-channel `uint16` ND2 scans (`2.7.0`–`2.8.0`): `~40×` faster 16-bit histograms (`180 ms → 4.3 ms`), `~6×` faster live `Enhance 2×` tiles (`215 ms` vs. `1.35 s` SciPy spline), `3–5×` faster SIMD tile encoding (`0 ms` disk I/O on warm LUT / `✦` toggles), `23 s` `.nd2svs` viewing-cache builds (`185 MB/s` on `4.2 GB` / `567 MPx`), and a `16 %` smaller macOS DMG (`108.2 MB`).
 
 ## Your files stay local
 
