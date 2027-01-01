@@ -4,6 +4,17 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <channel>
         <title>nd2wsi-viewer</title>
         <item>
+            <title>2.8.0</title>
+            <pubDate>Fri, 01 Jan 2027 11:20:41 GMT</pubDate>
+            <sparkle:version>2.8.0</sparkle:version>
+            <sparkle:shortVersionString>2.8.0</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description><![CDATA[<h2>nd2wsi-viewer 2.8.0</h2><ul><li>Added a clickable status-bar Zoom popover to set and persist a custom maximum zoom ceiling between 100 % and 800 % (with 400 %, 600 %, and 800 % presets), enforced consistently in device pixels across macOS Retina and 1x displays.</li><li>Switched finest-level (Level 0) JPEG tiles to full 4:4:4 chroma (subsampling=0) by default, eliminating red and blue 4:2:0 chroma subsampling blur at high magnification without altering source pixels or overview speed.</li><li>Added a display-only Enhance 2x diamond toggle (off by default) in the bottom-right zoom controls, applying sub-diffraction shot-noise suppression, damped linear-photon Richardson-Lucy optical PSF restoration, and seamless 2x super-sampling on fluorescence slides while keeping raw pixel probes, Astromap measurements, and exports isolated.</li><li>Tested the upgrade from 2.7.0 on Windows, including annotation retention through upgrade and removal.</li></ul>
+<p><a href="https://github.com/myunghyunj/nd2wsi-viewer/releases/tag/v2.8.0">Full release notes</a></p>]]></description>
+            <enclosure url="https://github.com/myunghyunj/nd2wsi-viewer/releases/download/v2.8.0/nd2wsi-viewer-2.8.0-macos-arm64.dmg" length="113503551" type="application/octet-stream" sparkle:edSignature="V/N/OXDAILVvIkwOmK+Qe5kqGjl3reLqx99ecxzBy97BPX9NukbMb3dvKQ7R1PI4TbExK5L6lqr7qYCKXzFYCA=="></enclosure>
+        </item>
+        <item>
             <title>2.7.0</title>
             <pubDate>Fri, 01 Jan 2027 08:00:12 GMT</pubDate>
             <sparkle:version>2.7.0</sparkle:version>
@@ -852,6 +863,6 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
         </item>
     </channel>
 </rss><!-- sparkle-signatures:
-edSignature: EjRaJpop6/2LvfLtG+jlKPJTu41Ju7n43up+SCHh4DP+SkvB0L70fm5CSkVBDGx9EJagH8fHXDNauXIWao07Cw==
-length: 90371
+edSignature: GIXyKC17Ildl/HZCj/dcmCUoJWqtzQzF/KM/ah8t1Br6hiJj+RwQBWSTPYpNXQyhfBPFSVot1dmbtsz78g9PBA==
+length: 92208
 -->
