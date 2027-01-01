@@ -1,3 +1,4 @@
+# Release verification for 2.8.1 (pre-baked Enhance 2x)
 name: Verify viewer 2.8.1
 on:
   push:

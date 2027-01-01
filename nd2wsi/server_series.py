@@ -83,10 +83,13 @@ def _render_tile_compat(
     win: str | None,
     col: str | None,
     enhance: str | None = None,
+    enhance_store: Any = None,
 ) -> bytes:
     kw: dict[str, Any] = {}
     if enhance and _accepts_kwarg(render.render_tile, "enhance"):
         kw["enhance"] = enhance
+    if enhance_store is not None and _accepts_kwarg(render.render_tile, "enhance_store"):
+        kw["enhance_store"] = enhance_store
     if col:
         if _accepts_kwarg(render.render_tile, "col"):
             try:

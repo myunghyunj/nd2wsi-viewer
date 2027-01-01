@@ -1,9 +1,9 @@
 # nd2wsi-viewer 2.8.1
 
-## Seamless Enhance 2× tile rendering and widefield haze clearing
+## Pre-baked whole-slide Enhance 2× cache and seamless 2× tile rendering
 
-- Fix an OpenSeadragon WebGL and Canvas `sourceBounds` scaling bug where `1024 × 1024` **Enhance 2×** (`✦`) tiles rendered only their top-left `512 × 512` quadrant across `512 px` tile boundaries (`Level 0`). Finest-level `sourceBounds` now scale `2×` whenever `enhance=2x` is active while keeping normalized slide coordinates unchanged.
-- Upgrade display-only fluorescence **Enhance 2×** (`✦`) restoration with shift-invariant widefield defocus-haze clearing (`σ ≈ 5.3 px`) and Biggs-Andrews vector-accelerated Airy PSF Richardson-Lucy deconvolution (`σ = 1.20 px`) across `18 px` tile halos, noticeably improving sub-cellular chromatin, puncta, and filament separation without altering raw pixel probes, Astromap CSV measurements, or exports.
+- **Pre-baked whole-slide `Enhance 2×` (`✦`) pyramid cache:** Clicking **`✦`** in the bottom-right zoom controls now confirms estimated time and disk usage, then pre-computes and saves a Blosc-LZ4 per-channel `2×` optical-clearing + Airy PSF deconvolved pyramid cache under `nd2wsi/enhance2x/` (`1024 × 1024` `Level 0` chunks plus matching haze-cleared `1×` overview levels `L1..Lk`). Once baked, panning, zooming, and **live LUT / gamma / channel visibility / custom colour** edits render at `~6–9 ms/tile` without re-baking, reopening the slide reuses the cache automatically, normal clicks toggle **Enhance 2×** On/Off in `0 ms`, and **Option / Alt-click** (or right-click) **`✦`** removes the cache anytime.
+- **Zero coordinate transformation issues & seamless `2×` tile geometry:** Fix an OpenSeadragon WebGL and Canvas `sourceBounds` scaling bug in `2.8.0` where `1024 × 1024` **Enhance 2×** tiles drew only their top-left `512 × 512` quadrant across `512 px` tile seams. Because baked `2×` chunks map 1-to-1 onto the slide's native `(level, tx, ty)` tile grid, native dimensions, `pixel_size_um`, annotations, **Astromap** ROIs/CSVs, **Pixel Inspector (`I`)**, linked **Compare**, and **ND2 / OME-TIFF / PNG / JPEG** exports never shift by even a fraction of a pixel.
 - Windows release checks upgrade a 2.8.0 installation and verify that an annotation file survives both the upgrade and removal.
 
 Source pixel values, export formats and `.nd2svs` viewing caches remain bit-compatible.

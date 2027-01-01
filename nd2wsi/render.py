@@ -968,6 +968,7 @@ def render_tile(
     col: str | Sequence[str | None] | None = None,
     *,
     enhance: str | None = None,
+    enhance_store: Any = None,
 ) -> bytes:
     meta = attrs["nd2wsi"]
     tile = int(meta["tile"])
@@ -984,6 +985,24 @@ def render_tile(
     windows, gammas = parse_windows(win, windows)
     is_rgb = bool(meta.get("rgb"))
     white_is_zero = bool(meta.get("white_is_zero", False))
+
+    if enhance == "2x" and enhance_store is not None:
+        n_total = len((attrs.get("omero") or {}).get("channels") or [])
+        baked = enhance_store.read_tile(
+            str(lv["path"]),
+            tx,
+            ty,
+            channels,
+            is_rgb=is_rgb,
+            n_total_channels=max(1, n_total),
+        )
+        if baked is not None:
+            img = composite(
+                baked, channels, windows, colors, is_rgb, gammas, white_is_zero=white_is_zero
+            )
+            if is_finest:
+                return _encode_full_chroma(img, fmt, quality=91)
+            return encode_image(img, fmt)
 
     if enhance == "2x" and is_finest:
         from PIL import Image, ImageFilter

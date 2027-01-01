@@ -179,6 +179,8 @@ class ViewerState:
         self._shading = None
         self._shading_closed = False
         self._shading_lock = threading.Lock()
+        self._enhance2x = None
+        self._enhance2x_lock = threading.Lock()
         self._replacement_lock = threading.RLock()
         self._closed = False
         # Pairs _closed with busy's door and is never held while waiting:
@@ -187,6 +189,18 @@ class ViewerState:
         self._admission = threading.Lock()
         self.correction_write_allowed = True
         self._cache_identity = self._pyramid_identity()
+
+    @property
+    def enhance2x(self):
+        """Coordinate-invariant pre-baked Enhance 2x pyramid controller."""
+        with self._enhance2x_lock:
+            if self._enhance2x is None:
+                from .enhance_cache import Enhance2xController
+
+                self._enhance2x = Enhance2xController(self)
+                if self._shading_closed or self._closed:
+                    self._enhance2x.close()
+            return self._enhance2x
 
     @property
     def shading(self):
@@ -211,6 +225,10 @@ class ViewerState:
         With ``blocking`` this then waits for it to let go; with
         ``blocking`` False it returns False while one holds the lock.
         """
+        with self._enhance2x_lock:
+            enh = self._enhance2x
+        if enh is not None:
+            enh.close()
         with self._shading_lock:
             self._shading_closed = True
             if self._shading is not None:
@@ -1939,15 +1957,21 @@ class SlideRegistry:
             if not ready_to_delete and store_guard_fd is not None:
                 os.close(store_guard_fd)
                 store_guard_fd = None
+        enh_anchor = st._source_path or st._container_path or st._store_path
         guarded_fd, store_guard_fd = store_guard_fd, None
         if single_file:
-            return delete_file_fn(doomed, store_stat, guarded_fd, on_progress)
-        return delete_tree_fn(
-            doomed,
-            store_stat,
-            on_progress,
-            root_fd=guarded_fd,
-        )
+            freed = delete_file_fn(doomed, store_stat, guarded_fd, on_progress)
+        else:
+            freed = delete_tree_fn(
+                doomed,
+                store_stat,
+                on_progress,
+                root_fd=guarded_fd,
+            )
+        from .enhance_cache import remove_enhance2x_caches_for_anchor
+
+        freed += remove_enhance2x_caches_for_anchor(enh_anchor)
+        return freed
 
     def default_sid(self) -> str | None:
         with self._lock:

@@ -330,7 +330,20 @@
       <button class="zc-btn" id="zoom-in" title="Zoom in" aria-label="Zoom in">+</button>
       <button class="zc-btn" id="zoom-out" title="Zoom out" aria-label="Zoom out">−</button>
       <button class="zc-btn" id="zoom-fit" title="Fit slide (0)" aria-label="Fit slide">⌾</button>
-      <button type="button" class="zc-btn zc-enhance" id="zoom-enhance" aria-pressed="false" title="Enhance 2× (display-only optical sharpening)" aria-label="Enhance 2×"><svg class="zc-enhance-glyph" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M8 1.6C8.45 5.15 10.85 7.55 14.4 8 10.85 8.45 8.45 10.85 8 14.4 7.55 10.85 5.15 8.45 1.6 8 5.15 7.55 7.55 5.15 8 1.6Z" /></svg></button>
+      <button type="button" class="zc-btn zc-enhance" id="zoom-enhance" aria-pressed="false" aria-haspopup="dialog" aria-controls="enhance-confirm" title="Enhance 2× (build 2× optical-clearing slide cache)" aria-label="Enhance 2×"><svg class="zc-enhance-glyph" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M8 1.6C8.45 5.15 10.85 7.55 14.4 8 10.85 8.45 8.45 10.85 8 14.4 7.55 10.85 5.15 8.45 1.6 8 5.15 7.55 7.55 5.15 8 1.6Z" /></svg></button>
+    </div>
+
+    <div id="enhance-progress" role="group" aria-label="Enhance 2× progress" hidden>
+      <div class="enhance-progress-head">
+        <strong id="enhance-progress-title">Enhance 2×</strong>
+        <button type="button" id="enhance-cancel">Cancel</button>
+      </div>
+      <div class="enhance-progress-stage">
+        <span id="enhance-stage">Building 2× slide cache</span>
+        <span id="enhance-pct">0%</span>
+      </div>
+      <progress id="enhance-progress-bar" max="100" value="0" aria-label="Enhance 2× progress"></progress>
+      <div id="enhance-eta" role="status" aria-live="polite">Estimating time…</div>
     </div>
 
     <aside id="ann-recovery" hidden aria-label="Annotation recovery">
@@ -451,6 +464,15 @@
       <button type="submit" class="btn primary">Apply</button>
     </div>
   </form>
+</dialog>
+<dialog id="enhance-confirm" aria-labelledby="enhance-confirm-title" aria-describedby="enhance-confirm-body enhance-confirm-estimate">
+  <h2 id="enhance-confirm-title">Enhance 2×</h2>
+  <p id="enhance-confirm-body">Pre-computes and saves a 2× optical-clearing pyramid cache for this slide so panning, zooming, and live LUT edits stay instant. Native coordinates, annotations, Astromap, Pixel Inspector, and raw exports remain unchanged.</p>
+  <p id="enhance-confirm-estimate"></p>
+  <div class="enhance-confirm-actions">
+    <button type="button" id="enhance-confirm-cancel" class="btn">Cancel</button>
+    <button type="button" id="enhance-confirm-continue" class="btn primary">Build 2× Cache</button>
+  </div>
 </dialog>
 <script src="../../static/lut-controls-v1.js"></script>
 <script src="../../static/lut-transfer-v1.js"></script>

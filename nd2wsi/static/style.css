@@ -638,6 +638,76 @@ input.dim:focus { box-shadow: inset 0 0.5px 1px rgba(0,0,0,.4), 0 0 0 2.5px rgba
 .zc-enhance[aria-pressed="true"] .zc-enhance-glyph path {
   fill: currentColor; stroke-width: 0.7;
 }
+.zc-enhance.cached:not(.active) {
+  color: var(--accent);
+}
+@keyframes zcEnhancePulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.92); }
+}
+.zc-enhance.building {
+  color: var(--accent); background: rgba(10, 132, 255, 0.14);
+}
+.zc-enhance.building .zc-enhance-glyph {
+  animation: zcEnhancePulse 1.15s ease-in-out infinite;
+}
+
+#enhance-progress {
+  position: absolute; right: 54px; bottom: 14px; z-index: 26;
+  width: 232px; max-width: calc(100% - 76px); padding: 10px 12px;
+  border: 0.5px solid var(--hairline); border-radius: 12px;
+  color: var(--label); background: var(--material-popover);
+  box-shadow: var(--material-popover-shadow);
+  -webkit-backdrop-filter: var(--material-popover-filter);
+  backdrop-filter: var(--material-popover-filter);
+  font: 11px/1.35 var(--font-text);
+}
+#enhance-progress[hidden] { display: none; }
+#stage-wrap.plate-grid #enhance-progress { visibility: hidden; }
+#stage-wrap.plate-focus #enhance-progress { right: 112px; bottom: 84px; }
+#stage-wrap.plate-focus.plate-time-hidden #enhance-progress { bottom: 14px; }
+#stage-wrap.plate-focus.plate-z-hidden #enhance-progress { right: 54px; }
+.enhance-progress-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 5px;
+}
+.enhance-progress-head strong { font-size: 12px; font-weight: 600; color: var(--label); }
+#enhance-cancel {
+  appearance: none; -webkit-appearance: none; border: 0; border-radius: 6px;
+  padding: 2px 7px; background: var(--material-control); color: var(--label-2);
+  font: 500 11px var(--font-text); cursor: pointer;
+}
+#enhance-cancel:hover:not(:disabled) { background: var(--material-control-hover); color: var(--label); }
+#enhance-cancel:disabled { opacity: 0.4; cursor: default; }
+.enhance-progress-stage {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 8px;
+  color: var(--label-2); font-variant-numeric: tabular-nums; margin-bottom: 5px;
+}
+#enhance-pct { font-family: var(--font-mono); font-size: 10.5px; color: var(--label); }
+#enhance-progress-bar {
+  display: block; width: 100%; height: 6px; margin: 0 0 6px;
+  border: 0; border-radius: 999px; overflow: hidden; accent-color: var(--accent);
+}
+#enhance-eta { color: var(--label-3); font-size: 10.5px; font-variant-numeric: tabular-nums; }
+
+#enhance-confirm {
+  width: min(428px, calc(100vw - 48px)); max-height: calc(100vh - 48px);
+  box-sizing: border-box; overflow: auto; padding: 20px; border: 1px solid var(--hairline);
+  border-radius: 16px; color: var(--label); background: var(--canvas); box-shadow: var(--window-shadow);
+  font-family: var(--font-text);
+}
+#enhance-confirm::backdrop { background: var(--material-scrim, rgba(0, 0, 0, .32)); }
+:root.light #enhance-confirm::backdrop { background: var(--material-scrim, rgba(0, 0, 0, .24)); }
+#enhance-confirm h2 { margin: 0 0 8px; font-size: 17px; }
+#enhance-confirm-body { color: var(--label-2); font-size: 12.5px; line-height: 1.5; margin: 0 0 10px; }
+#enhance-confirm-estimate {
+  margin: 0 0 16px; padding: 7px 10px; border-radius: 8px;
+  background: var(--material); color: var(--label); font: 11.5px/1.4 var(--font-mono);
+}
+.enhance-confirm-actions { display: flex; justify-content: flex-end; gap: 8px; }
+#enhance-confirm.revoke #enhance-confirm-continue {
+  background: #ff453a; border-color: transparent; color: #fff;
+}
+#enhance-confirm.revoke #enhance-confirm-continue:hover { filter: brightness(1.06); }
 
 /* ---- status bar ------------------------------------------------------------ */
 #statusbar {
