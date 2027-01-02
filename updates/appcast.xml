@@ -4,6 +4,17 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <channel>
         <title>nd2wsi-viewer</title>
         <item>
+            <title>2.8.2</title>
+            <pubDate>Sat, 02 Jan 2027 17:33:58 GMT</pubDate>
+            <sparkle:version>2.8.2</sparkle:version>
+            <sparkle:shortVersionString>2.8.2</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description><![CDATA[<h2>nd2wsi-viewer 2.8.2</h2><ul><li>Set OpenSeadragon smoothTileEdgesMinZoom to Infinity to bypass offscreen sketchCanvas compositing on mixed-level fallback frames, eliminating cross-level tile oscillation, Retina fallback resolution crushing, and &gt;100% clipping on 1x displays during rapid zoom reversals, and fixed refreshTiles({ force: true }) call sites.</li><li>Fixed odd-width floor-pyramid coordinate normalization in viewer-geometry-v1.js (info.width / ds) and upgraded Enhance 2x caches to nd2wsi-enhance2x/2 with exact 4x4 (L0 2x to L1) and 2x2 (L(k-1) to Lk) box-mean overview downsampling, a 384 MB chunk LRU, and pooled read-only SQLite handles.</li><li>Routed Save view (.view.json), Export GeoJSON (.geojson), and Compare landmark exports through HTTP attachment downloads (/s/&lt;sid&gt;/api/json-export) so macOS and Windows packaged builds open the native Save dialog reliably.</li><li>Tested the upgrade from 2.8.1 on Windows, including annotation retention through upgrade and removal.</li></ul>
+<p><a href="https://github.com/myunghyunj/nd2wsi-viewer/releases/tag/v2.8.2">Full release notes</a></p>]]></description>
+            <enclosure url="https://github.com/myunghyunj/nd2wsi-viewer/releases/download/v2.8.2/nd2wsi-viewer-2.8.2-macos-arm64.dmg" length="111122253" type="application/octet-stream" sparkle:edSignature="N4sabtwoQ1c+ykIqfeFnf6auHy/dIea75Su9QF2RErfMOqc/WmR1gt/kShitmDbaljfrz5slhKngSUu/KWlnAA=="></enclosure>
+        </item>
+        <item>
             <title>2.8.1</title>
             <pubDate>Fri, 01 Jan 2027 15:23:41 GMT</pubDate>
             <sparkle:version>2.8.1</sparkle:version>
@@ -874,6 +885,6 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
         </item>
     </channel>
 </rss><!-- sparkle-signatures:
-edSignature: HJIPmYmaNGCAv4xWnxRifIwuhpTAaB2Y7GXqmA8gtCZhQL9JuH8rBDcrWrYDeB82hlA55RpOUfUip71QJdkMAw==
-length: 93826
+edSignature: zg3VWUNm0vrlfa0p18/F8gGxlQf51g7TQxCncVFi78vCjcgHvOJSYL2rqQ7TgTqmlr8SlMiZ2Rqis+ZcqMluCA==
+length: 95720
 -->
