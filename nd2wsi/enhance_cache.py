@@ -1013,10 +1013,16 @@ class Enhance2xController:
         if path is not None:
             _close_open_stores_for_path(path)
             _ENHANCE_CHUNK_CACHE.purge_path(path)
-            try:
-                path.unlink(missing_ok=True)
-            except OSError as exc:
-                raise ValueError(f"Could not remove Enhance 2× cache: {exc}") from exc
+            for attempt in range(8):
+                try:
+                    path.unlink(missing_ok=True)
+                    break
+                except PermissionError as exc:
+                    if attempt == 7:
+                        raise ValueError(f"Could not remove Enhance 2× cache: {exc}") from exc
+                    time.sleep(0.05 * (attempt + 1))
+                except OSError as exc:
+                    raise ValueError(f"Could not remove Enhance 2× cache: {exc}") from exc
             try:
                 if path.parent.is_dir() and not any(path.parent.iterdir()):
                     path.parent.rmdir()
@@ -1229,7 +1235,14 @@ class Enhance2xController:
                 prev_store.close()
             _close_open_stores_for_path(target_path)
             _ENHANCE_CHUNK_CACHE.purge_path(target_path)
-            os.replace(staging_path, target_path)
+            for attempt in range(8):
+                try:
+                    os.replace(staging_path, target_path)
+                    break
+                except PermissionError:
+                    if attempt == 7:
+                        raise
+                    time.sleep(0.05 * (attempt + 1))
             verified = Enhance2xStore.open_if_valid(target_path, fp)
             if verified is None:
                 raise RuntimeError("Saved Enhance 2× cache failed post-commit verification")

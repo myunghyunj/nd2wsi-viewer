@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 import threading
@@ -351,7 +352,7 @@ def test_enhance2x_v2_box_mean_multiscale_continuity_v1_invalidation_and_pooled_
         cpath = enhance_cache_path(st)
         assert cpath is not None
         cpath.parent.mkdir(parents=True, exist_ok=True)
-        with sqlite3.connect(str(cpath)) as legacy_conn:
+        with contextlib.closing(sqlite3.connect(str(cpath))) as legacy_conn:
             legacy_conn.execute("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
             legacy_conn.executemany(
                 "INSERT INTO meta (key, value) VALUES (?, ?)",
@@ -364,13 +365,13 @@ def test_enhance2x_v2_box_mean_multiscale_continuity_v1_invalidation_and_pooled_
 
         # Rebuild cleanly into v2
         _http_json(sbase + "api/enhance2x/start", {"generation": st_v1["generation"]})
-        deadline = time.monotonic() + 20.0
+        deadline = time.monotonic() + 30.0
         while time.monotonic() < deadline:
             cur = _http_json(sbase + "api/enhance2x/status")
-            if cur["baked"]:
+            if cur["baked"] or cur.get("state") in ("failed", "cancelled"):
                 break
             time.sleep(0.05)
-        assert cur["baked"] is True
+        assert cur["baked"] is True, f"Enhance 2x v2 bake did not complete: {cur}"
 
         enh_store = st.enhance2x.store_for(None)
         assert enh_store is not None

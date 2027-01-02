@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import json
 import os
@@ -317,7 +318,9 @@ def run_checks_on_window() -> None:
     check(len(enh_files) >= 1, f"Expected .enhance2x SQLite file under {enh_dir}")
     enh_db = enh_files[0]
     cache_mb = round(enh_db.stat().st_size / (1024 * 1024), 2)
-    with sqlite3.connect(f"file:{urllib.parse.quote(str(enh_db))}?mode=ro", uri=True) as conn:
+    with contextlib.closing(
+        sqlite3.connect(f"file:{urllib.parse.quote(str(enh_db))}?mode=ro", uri=True)
+    ) as conn:
         meta_rows = dict(conn.execute("SELECT key, value FROM meta").fetchall())
         tile_rows = int(conn.execute("SELECT COUNT(*) FROM tiles").fetchone()[0])
     check(meta_rows.get("schema") == "nd2wsi-enhance2x/2", f"Unexpected Enhance 2x schema: {meta_rows}")
