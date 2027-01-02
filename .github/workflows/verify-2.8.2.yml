@@ -1,4 +1,4 @@
-# Release verification for 2.8.2 (cross-level Enhance 2x pyramid alignment & native saved-view export)
+# Release verification for 2.8.2 (cross-level Enhance 2x alignment, native Save export, Windows SQLite handle close)
 name: Verify viewer 2.8.2
 on:
   push:
