@@ -270,12 +270,48 @@ def test_install_macos_download_delegate_stages_replaces_and_cleans_up_on_error(
         def URL(self):
             return FakeURL(str(panel_outcome["dest"]))
 
+    open_panel_records: list[dict] = []
+
+    class FakeOpenPanel:
+        @classmethod
+        def openPanel(cls):
+            inst = cls()
+            inst.record = {"dir": None, "files": None, "dirs": None, "multi": None}
+            open_panel_records.append(inst.record)
+            return inst
+
+        def setCanChooseFiles_(self, val):
+            self.record["files"] = bool(val)
+
+        def setCanChooseDirectories_(self, val):
+            self.record["dirs"] = bool(val)
+
+        def setAllowsMultipleSelection_(self, val):
+            self.record["multi"] = bool(val)
+
+        def setDirectoryURL_(self, url):
+            self.record["dir"] = url.path()
+
+        def runModal(self):
+            return 1 if panel_outcome["ok"] else 0
+
+        def URLs(self):
+            return [FakeURL(str(panel_outcome["dest"]))]
+
     class FakeBrowserDelegate:
         pass
+
+    owned_webviews: dict = {}
 
     class FakeBrowserView:
         DownloadDelegate = None
         BrowserDelegate = FakeBrowserDelegate
+
+        @staticmethod
+        def get_instance(attr, value):
+            if attr == "webview":
+                return owned_webviews.get(value)
+            return None
 
     added_methods: list = []
 
@@ -293,6 +329,7 @@ def test_install_macos_download_delegate_stages_replaces_and_cleans_up_on_error(
         SimpleNamespace(
             NSObject=FakeNSObject,
             NSSavePanel=FakeSavePanel,
+            NSOpenPanel=FakeOpenPanel,
             NSAlert=FakeAlert,
             NSModalResponseOK=1,
         ),
@@ -394,3 +431,119 @@ def test_install_macos_download_delegate_stages_replaces_and_cleans_up_on_error(
     delegate4.download_didFailWithError_resumeData_(download, err, None)
     assert alerts == []
     assert not window_chrome._ACTIVE_DOWNLOAD_DELEGATES
+
+    # 4. Agent default_dir configures NSSavePanel initial directory and response download selector is wired.
+    assert (FakeBrowserDelegate, "webView_navigationResponse_didBecomeDownload_") in added_methods
+    agent_exports = tmp_path / "agent-exports"
+    agent_exports.mkdir()
+    monkeypatch.setattr(window_chrome, "_LAST_DOWNLOAD_DIR", None)
+    assert window_chrome.install_macos_download_delegate(
+        logger=logs.append, show_alerts=False, default_dir=agent_exports
+    )
+    assert window_chrome.ND2WSIDownloadDelegate._default_dir if hasattr(window_chrome, "ND2WSIDownloadDelegate") else True
+    FakeBrowserDelegate().webView_navigationResponse_didBecomeDownload_(None, None, download)
+    delegate5 = download.setDelegate_.call_args.args[0]
+    assert type(delegate5)._default_dir == agent_exports
+    assert type(delegate5)._show_alerts is False
+
+    # 5. WKUIDelegate NSOpenPanel enforces owning-webview lookup and defaults directoryURL to Agent exports_root.
+    assert (
+        FakeBrowserDelegate,
+        "webView_runOpenPanelWithParameters_initiatedByFrame_completionHandler_",
+    ) in added_methods
+    unowned_out: list = []
+    FakeBrowserDelegate().webView_runOpenPanelWithParameters_initiatedByFrame_completionHandler_(
+        "unknown-webview", None, None, unowned_out.append
+    )
+    assert unowned_out == [None]
+    assert open_panel_records == []
+
+    owned_webviews["agent-webview"] = SimpleNamespace(uid="agent-1")
+    bookmark_file = agent_exports / "agent-1234567890ab_QA view.view.json"
+    bookmark_file.write_text('{"name":"QA view"}', encoding="utf-8")
+    panel_outcome.update(ok=True, dest=bookmark_file)
+    owned_out: list = []
+    params = SimpleNamespace(allowsDirectories=lambda: False, allowsMultipleSelection=lambda: False)
+    FakeBrowserDelegate().webView_runOpenPanelWithParameters_initiatedByFrame_completionHandler_(
+        "agent-webview", params, None, owned_out.append
+    )
+    assert len(open_panel_records) == 1
+    assert open_panel_records[0]["dir"] == str(agent_exports)
+    assert open_panel_records[0]["files"] is True and open_panel_records[0]["dirs"] is False
+    assert len(owned_out) == 1 and [u.path() for u in owned_out[0]] == [str(bookmark_file)]
+    window_chrome._ACTIVE_DOWNLOAD_DELEGATES.clear()
+
+
+def test_json_export_http_attachment_stages_prefixes_agent_and_survives_save_pause(tmp_path):
+    import json
+    import urllib.error
+    import urllib.request
+
+    from nd2wsi.window_sessions import create_window_session
+
+    store = _make_large_svg_store(tmp_path, side=256)
+    session = create_window_session("agent", tmp_path / "sessions")
+    httpd = create_server(store, host="127.0.0.1", port=0, window_session=session)
+    httpd.RequestHandlerClass.timeout = 0.4
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        host, port = "127.0.0.1", httpd.server_address[1]
+        sid = next(iter(httpd.registry.slides))
+        base = f"http://{host}:{port}/{httpd.token}/s/{sid}/"
+        bookmark_doc = {"format": "nd2wsi-view-bookmark/1", "name": "QA view", "zoom": 3.5}
+        raw_content = json.dumps(bookmark_doc)
+
+        req = urllib.request.Request(
+            base + "api/json-export",
+            data=json.dumps(
+                {
+                    "filename": "QA_view.view.json",
+                    "mime": "application/json",
+                    "content": raw_content,
+                }
+            ).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with opener.open(req, timeout=5) as resp:
+            staged = json.load(resp)
+
+        expected_name = f"agent-{session.id[:12]}_QA_view.view.json"
+        assert staged["ok"] is True
+        assert staged["filename"] == expected_name
+        assert staged["download_url"].startswith("api/json-export/download?token=")
+
+        # Pause longer than RequestHandlerClass.timeout (simulating NSSavePanel modal wait)
+        dl_path = f"/{httpd.token}/s/{sid}/{staged['download_url']}"
+        headers, first, sock = _read_headers_and_pause(host, port, dl_path, pause_s=0.9)
+        try:
+            expected_len = int(headers["content-length"])
+            body = _read_exact(sock, first, expected_len)
+            assert body.decode("utf-8") == raw_content
+            assert "attachment" in headers["content-disposition"]
+            assert expected_name in headers["content-disposition"]
+            assert headers["content-type"].startswith("application/json")
+        finally:
+            sock.close()
+
+        # Invalid JSON must be rejected with HTTP 400
+        bad_req = urllib.request.Request(
+            base + "api/json-export",
+            data=json.dumps(
+                {"filename": "broken.json", "mime": "application/json", "content": "{not-json"}
+            ).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            opener.open(bad_req, timeout=5)
+            raise AssertionError("Expected HTTP 400 for invalid JSON export content")
+        except urllib.error.HTTPError as exc:
+            assert exc.code == 400
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        thread.join(timeout=3.0)
+        session.mark_closed()

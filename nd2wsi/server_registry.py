@@ -11,12 +11,17 @@ import errno
 import hashlib
 import json
 import os
+import re
+import secrets
 import shlex
 import stat
 import sys
 import tempfile
 import threading
 import time
+from collections import OrderedDict
+from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -410,6 +415,118 @@ def store_generation(store_path: str | Path) -> str:
         return ""
 
 
+_JSON_EXPORT_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
+_JSON_EXPORT_MAX_BYTES = 9 * 1024 * 1024
+_JSON_EXPORT_ALLOWED_MIMES = frozenset({"application/json", "application/geo+json"})
+
+
+@dataclass
+class _JsonExportItem:
+    owner: Any
+    filename: str
+    mime: str
+    data: bytes
+    expires: float
+    readers: int = 0
+
+
+class JsonExportDownloads:
+    """Bounded per-window HTTP download staging for JSON/GeoJSON/bookmark exports."""
+
+    def __init__(self, *, ttl: float = 300.0, limit: int = 16):
+        self.ttl = float(ttl)
+        self.limit = int(limit)
+        self._items: OrderedDict[str, _JsonExportItem] = OrderedDict()
+        self._lock = threading.RLock()
+        self._closed = False
+
+    def _prune(self) -> None:
+        now = time.monotonic()
+        for key, item in list(self._items.items()):
+            if item.readers == 0 and (self._closed or item.expires <= now):
+                del self._items[key]
+
+    @staticmethod
+    def _sanitize_filename(raw: str) -> str:
+        name = str(raw or "").split("/")[-1].split("\\")[-1]
+        name = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', "_", name).strip().rstrip(". ")
+        if not name:
+            return "export.json"
+        if not (name.lower().endswith(".json") or name.lower().endswith(".geojson")):
+            name += ".json"
+        return name[:180]
+
+    def create(
+        self,
+        owner: Any,
+        *,
+        filename: str,
+        mime: str,
+        content: str,
+        filename_prefix: str = "",
+    ) -> dict[str, Any]:
+        if not isinstance(content, str) or not content:
+            raise ValueError("JSON export content must be a non-empty string")
+        clean_mime = str(mime or "application/json").split(";", 1)[0].strip().lower()
+        if clean_mime not in _JSON_EXPORT_ALLOWED_MIMES:
+            raise ValueError(f"Unsupported JSON export MIME type: {clean_mime}")
+        raw_bytes = content.encode("utf-8")
+        if len(raw_bytes) > _JSON_EXPORT_MAX_BYTES:
+            raise ValueError("JSON export exceeds maximum allowed size")
+        # Validate syntactic JSON before staging.
+        json.loads(content)
+        safe_name = self._sanitize_filename(filename)
+        if filename_prefix and not safe_name.startswith(filename_prefix):
+            safe_name = self._sanitize_filename(filename_prefix + safe_name)
+        token = secrets.token_urlsafe(24)
+        with self._lock:
+            self._prune()
+            if self._closed:
+                raise ValueError("This window is closing")
+            while len(self._items) >= self.limit:
+                oldest = next((k for k, it in self._items.items() if it.readers == 0), None)
+                if oldest is None:
+                    raise ValueError("Too many concurrent JSON exports are active")
+                del self._items[oldest]
+            self._items[token] = _JsonExportItem(
+                owner=owner,
+                filename=safe_name,
+                mime=f"{clean_mime}; charset=utf-8",
+                data=raw_bytes,
+                expires=time.monotonic() + self.ttl,
+            )
+        return {
+            "ok": True,
+            "token": token,
+            "filename": safe_name,
+            "download_url": f"api/json-export/download?token={token}",
+        }
+
+    @contextmanager
+    def download(self, token: str, owner: Any):
+        with self._lock:
+            self._prune()
+            item = (
+                self._items.get(token)
+                if isinstance(token, str) and _JSON_EXPORT_TOKEN_RE.fullmatch(token)
+                else None
+            )
+            if item is None or item.owner is not owner or self._closed:
+                raise KeyError("JSON export expired; export again")
+            item.readers += 1
+        try:
+            yield item
+        finally:
+            with self._lock:
+                item.readers -= 1
+                self._prune()
+
+    def close(self) -> None:
+        with self._lock:
+            self._closed = True
+            self._prune()
+
+
 class SlideRegistry:
     """The set of slides this server has open, keyed by a stable short id."""
 
@@ -430,6 +547,7 @@ class SlideRegistry:
         self.astromap_downloads = AstromapDownloads(
             getattr(window_session, "exports_root", None)
         )
+        self.json_exports = JsonExportDownloads()
         from .annotation_workspace import AnnotationWorkspace
 
         self.annotation_workspace = AnnotationWorkspace(window_session)
@@ -440,10 +558,18 @@ class SlideRegistry:
     def _apply_window_policy(self, st: ViewerState) -> None:
         if self.agent_window:
             private = getattr(self.window_session, "exports_root", None)
-            st.correction_write_allowed = bool(
-                private and st.cache_path and st.cache_path.is_relative_to(private.resolve())
+            private_resolved = private.resolve() if private else None
+            cache_in_private = bool(
+                private_resolved and st.cache_path and st.cache_path.resolve().is_relative_to(private_resolved)
             )
-            if st.correction_write_allowed and st.manifest.get("origin") != "export":
+            source_in_private = bool(
+                private_resolved
+                and st.cache_path is None
+                and st.source_path
+                and st.source_path.resolve().is_relative_to(private_resolved)
+            )
+            st.correction_write_allowed = cache_in_private or source_in_private
+            if cache_in_private and st.manifest.get("origin") != "export":
                 st.managed_cache = True
 
     def _notify_removed(self, sid: str) -> None:

@@ -1,4 +1,4 @@
-<!doctype html><html data-update-card-shell="true" lang="en"><head><meta charset="utf-8"><style>
+<!doctype html><html data-update-card-shell="true" lang="en"><head><meta charset="utf-8"><title>nd2wsi-viewer</title><style>
   html,body{height:100%;margin:0;background:var(--canvas);color:var(--label);
     font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","SF Pro Display",sans-serif;
     -webkit-font-smoothing:antialiased;cursor:default;-webkit-user-select:none}
@@ -45,6 +45,24 @@
   .recent-dir{font-size:11px;color:var(--label-3);overflow:hidden;
     text-overflow:ellipsis;white-space:nowrap;min-width:0;flex:1 1 auto;
     text-align:right;font-family:ui-monospace,"SF Mono",Menlo,monospace}
+  #window-menu{position:fixed;top:10px;right:12px;z-index:20;color:var(--label-2);font-size:11px}
+  #window-menu[hidden]{display:none}
+  #window-identity{padding:7px 9px;border:1px solid var(--hairline);border-radius:var(--control-radius);
+    cursor:pointer;white-space:nowrap;list-style:none}
+  #window-identity::-webkit-details-marker{display:none}
+  #window-menu[data-role="agent"] #window-identity{color:#dca8ff;border-color:rgba(191,90,242,.42)}
+  :root.light #window-menu[data-role="agent"] #window-identity{color:#8536ad}
+  .window-actions{position:absolute;right:0;top:calc(100% + 7px);width:270px;padding:6px;
+    border:1px solid var(--hairline);border-radius:var(--panel-radius);background:var(--material-popover);
+    box-shadow:var(--material-popover-shadow);-webkit-backdrop-filter:var(--material-popover-filter);
+    backdrop-filter:var(--material-popover-filter);box-sizing:border-box}
+  .window-actions button{display:flex;justify-content:space-between;gap:16px;width:100%;padding:9px;
+    border:0;border-radius:6px;text-align:left;background:transparent;color:inherit;font:inherit;
+    box-sizing:border-box;cursor:pointer}
+  .window-actions button[hidden]{display:none}
+  .window-actions button:hover:not(:disabled){background:rgba(10,132,255,.16)}
+  .window-actions kbd{color:var(--label-3);font:inherit}
+  #window-action-status{display:block;padding:3px 9px;font-size:10px;white-space:normal}
   #update{position:fixed;right:12px;bottom:10px;height:28px;padding:0 11px;
     border:0;border-radius:7px;background:transparent;color:var(--label-2);
     font:12px -apple-system,BlinkMacSystemFont,"SF Pro Text",sans-serif}
@@ -64,6 +82,14 @@
     <div id="recent-list" class="recent-list" role="list" aria-label="Recent files"></div>
   </div>
 </div></div>
+<details id="window-menu" hidden>
+  <summary id="window-identity" aria-label="Window identity and new window actions"></summary>
+  <div class="window-actions" role="group" aria-label="New native window">
+    <button id="new-user-window" type="button">New Window <kbd data-shortcut>⌘N</kbd></button>
+    <button id="new-agent-window" type="button">New Agent Window <kbd data-shortcut>⇧⌘N</kbd></button>
+    <span id="window-action-status" role="status" aria-live="polite"></span>
+  </div>
+</details>
 <button id="update" type="button">Check for Updates…</button>
 <script>
   let busy = false, picking = false, prompting = false, polling = null, pollGen = 0, queuedDrops = [], dragDepth = 0;

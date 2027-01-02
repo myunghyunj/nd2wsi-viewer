@@ -1477,6 +1477,12 @@ function buildViewer() {
     imageSmoothingEnabled: true,
     crossOriginPolicy: false,
     drawer: "canvas",
+    // Disable CanvasDrawer's sketchCanvas edge-smoothing pass (OSD default 1.1):
+    // when mixed fallback/L0 tiles draw during rapid zoom or pan, OSD computes
+    // a single global sketchCanvas scale and subpixel offset from tiles[0]
+    // (coarsest fallback first), crushing 1024px Enhance 2x L0 tiles by 4x-16x
+    // on Retina or overflowing/clipping sketchCanvas (scale > 1) on 1x displays.
+    smoothTileEdgesMinZoom: Infinity,
     // Keep at most six tile requests in flight while retaining enough decoded
     // tiles to hold a full 256x256-tiled 5K Retina viewport without thrashing.
     imageLoaderLimit: 6,
@@ -2003,7 +2009,7 @@ function applyEnhance2xPayload(payload, { silent = true, wasBuilding = false } =
   renderEnhance2xControls();
 
   if (changed && typeof refreshTiles === "function" && (!state.plate || state.plate.focus !== null)) {
-    refreshTiles(false, { force: true });
+    refreshTiles({ force: true });
   }
 
   if (payload.state === "building") {
@@ -2043,7 +2049,7 @@ async function syncEnhance2xStatus(silent = true) {
       enhance_revision: state.enhance2xRev || 1,
     };
     renderEnhance2xControls();
-    if (hadActive && typeof refreshTiles === "function") refreshTiles(false, { force: true });
+    if (hadActive && typeof refreshTiles === "function") refreshTiles({ force: true });
     return state.enhance2xStatus;
   }
   if (typeof fetch !== "function") return null;
@@ -2157,7 +2163,7 @@ async function toggleEnhance2xBaked() {
   st.enabled = next;
   renderEnhance2xControls();
   if (typeof refreshTiles === "function" && (!state.plate || state.plate.focus !== null)) {
-    refreshTiles(false, { force: true });
+    refreshTiles({ force: true });
   }
   if (typeof showToast === "function") {
     showToast(next ? "Enhance 2× on (cached)" : "Enhance 2× off · Option-click ✦ to remove cache");
@@ -5704,6 +5710,41 @@ function recoveryDrawableItems(items, kept, makeId) {
 function downloadJsonFile(data, filename, mime, blob = new Blob([JSON.stringify(data)], { type: mime })) {
   const context = state.info?.window;
   if (context?.role === "agent") filename = `agent-${context.id.slice(0, 12)}_${filename}`;
+  if (
+    typeof fetch === "function"
+    && typeof location === "object"
+    && /^https?:$/i.test(String(location.protocol || ""))
+  ) {
+    Promise.resolve(typeof blob?.text === "function" ? blob.text() : JSON.stringify(data))
+      .then(async (content) => {
+        const response = await fetch("api/json-export", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ filename, mime: mime || "application/json", content }),
+        });
+        const result = await response.json().catch(() => ({}));
+        if (!response.ok || typeof result?.download_url !== "string") {
+          throw new Error(result?.error || `Export failed (HTTP ${response.status})`);
+        }
+        const url = new URL(result.download_url, location.href);
+        if (url.origin !== location.origin || url.pathname !== location.pathname + "api/json-export/download") {
+          throw new Error("The export returned an invalid download location");
+        }
+        const a = document.createElement("a");
+        a.href = url.href;
+        a.download = result.filename || filename;
+        document.body.append(a);
+        a.click();
+        a.remove();
+      })
+      .catch((error) => {
+        const msg = "Could not export file: " + (error?.message || error);
+        const statusEl = typeof $ === "function" ? $("bookmark-status") : null;
+        if (statusEl && filename.endsWith(".view.json")) statusEl.textContent = msg;
+        if (typeof showToast === "function") showToast(msg);
+      });
+    return;
+  }
   const a = document.createElement("a");
   const url = URL.createObjectURL(blob);
   a.href = url;

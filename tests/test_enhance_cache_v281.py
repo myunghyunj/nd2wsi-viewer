@@ -270,3 +270,179 @@ def test_prebaked_enhance2x_persists_across_reopen_and_respects_agent_boundary(t
     freed = remove_enhance2x_caches_for_anchor(store_path)
     assert freed > 0
     assert not (tmp_path / "nd2wsi" / "enhance2x").exists()
+
+
+def test_enhance2x_v2_box_mean_multiscale_continuity_v1_invalidation_and_pooled_revoke(tmp_path: Path):
+    """Verify L1/L2 baked tiles equal exact box-mean reductions of 2x L0 on odd dimensions (4-ch),
+    stale v1 schema caches trigger a clean rebuild, and pooled SQLite readers release handles on revoke."""
+    import sqlite3
+    from concurrent.futures import ThreadPoolExecutor
+
+    from nd2wsi.enhance_cache import ENHANCE2X_SCHEMA
+
+    assert ENHANCE2X_SCHEMA == "nd2wsi-enhance2x/2"
+
+    store_path = tmp_path / "odd_4ch.ome.zarr"
+    tile = 64
+    w0, h0 = 151, 133
+    w1, h1 = w0 // 2, h0 // 2  # 75 x 66
+    w2, h2 = w1 // 2, h1 // 2  # 37 x 33
+    root = zarr.open_group(str(store_path), mode="w", zarr_format=2)
+    rng = np.random.default_rng(28102)
+    yy, xx = np.mgrid[0:h0, 0:w0].astype(np.float32)
+    l0 = np.zeros((4, h0, w0), dtype=np.uint16)
+    for ci in range(4):
+        plane = 150.0 + 1800.0 * np.exp(-((xx - 78.0) ** 2 + (yy - 66.0) ** 2) / (2.0 * 28.0**2))
+        for _ in range(18):
+            cx = float(rng.uniform(12, w0 - 12))
+            cy = float(rng.uniform(12, h0 - 12))
+            plane += float(rng.uniform(8000, 24000)) * np.exp(-((xx - cx) ** 2 + (yy - cy) ** 2) / (2.0 * 1.4**2))
+        l0[ci] = np.clip(np.rint(plane), 0, 65535).astype(np.uint16)
+
+    def floor_ds2(arr: np.ndarray) -> np.ndarray:
+        hh, ww = (arr.shape[1] // 2) * 2, (arr.shape[2] // 2) * 2
+        s = (
+            arr[:, 0:hh:2, 0:ww:2].astype(np.uint32)
+            + arr[:, 1:hh:2, 0:ww:2].astype(np.uint32)
+            + arr[:, 0:hh:2, 1:ww:2].astype(np.uint32)
+            + arr[:, 1:hh:2, 1:ww:2].astype(np.uint32)
+        )
+        return ((s + 2) // 4).astype(np.uint16)
+
+    l1 = floor_ds2(l0)
+    l2 = floor_ds2(l1)
+    for path_k, arr_k in (("0", l0), ("1", l1), ("2", l2)):
+        ds_arr = root.create_array(path_k, shape=arr_k.shape, chunks=(1, tile, tile), dtype=np.uint16)
+        ds_arr[:] = arr_k
+
+    root.attrs["multiscales"] = [{"datasets": [{"path": "0"}, {"path": "1"}, {"path": "2"}]}]
+    root.attrs["nd2wsi"] = {
+        "version": 2,
+        "source": "2-2.nd2",
+        "tile": tile,
+        "dtype": "uint16",
+        "rgb": False,
+        "pixel_size_um": [0.1625, 0.1625],
+        "levels": [
+            {"path": "0", "width": w0, "height": h0, "downsample": 1},
+            {"path": "1", "width": w1, "height": h1, "downsample": 2},
+            {"path": "2", "width": w2, "height": h2, "downsample": 4},
+        ],
+        "selection": {"z": 0, "t": 0, "p": 0},
+        "notes": [],
+    }
+    root.attrs["omero"] = {
+        "channels": [
+            {"label": lbl, "color": col, "active": True, "window": {"min": 0.0, "max": 65535.0, "start": 140.0, "end": 18000.0}}
+            for lbl, col in (("DAPI", "4488FF"), ("FITC", "00FF66"), ("CY3", "FF9900"), ("CY5", "FF3366"))
+        ]
+    }
+
+    httpd = create_server([store_path], host="127.0.0.1", port=0)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        base = server_url(httpd, "127.0.0.1")
+        sid = httpd.registry.listing()[0]["sid"]
+        sbase = f"{base}s/{sid}/"
+        st = httpd.registry.get(sid)
+        assert st is not None
+
+        # Write a legacy v1 .enhance2x cache file and verify it is rejected as unbaked
+        cpath = enhance_cache_path(st)
+        assert cpath is not None
+        cpath.parent.mkdir(parents=True, exist_ok=True)
+        with sqlite3.connect(str(cpath)) as legacy_conn:
+            legacy_conn.execute("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+            legacy_conn.executemany(
+                "INSERT INTO meta (key, value) VALUES (?, ?)",
+                [("schema", "nd2wsi-enhance2x/1"), ("complete", "true"), ("fingerprint", "{}")],
+            )
+            legacy_conn.commit()
+
+        st_v1 = _http_json(sbase + "api/enhance2x/status")
+        assert st_v1["baked"] is False
+
+        # Rebuild cleanly into v2
+        _http_json(sbase + "api/enhance2x/start", {"generation": st_v1["generation"]})
+        deadline = time.monotonic() + 20.0
+        while time.monotonic() < deadline:
+            cur = _http_json(sbase + "api/enhance2x/status")
+            if cur["baked"]:
+                break
+            time.sleep(0.05)
+        assert cur["baked"] is True
+
+        enh_store = st.enhance2x.store_for(None)
+        assert enh_store is not None
+
+        def stitch_baked_level(lv_path: str, lw: int, lh: int, mult: int) -> np.ndarray:
+            full = np.zeros((4, lh * mult, lw * mult), dtype=np.uint16)
+            nx = (lw + tile - 1) // tile
+            ny = (lh + tile - 1) // tile
+            for ty in range(ny):
+                for tx in range(nx):
+                    sub = enh_store.read_tile(lv_path, tx, ty, [0, 1, 2, 3], n_total_channels=4)
+                    assert sub is not None
+                    y0, x0 = ty * tile * mult, tx * tile * mult
+                    full[:, y0 : y0 + sub.shape[1], x0 : x0 + sub.shape[2]] = sub
+            return full
+
+        baked_l0 = stitch_baked_level("0", w0, h0, 2)
+        baked_l1 = stitch_baked_level("1", w1, h1, 1)
+        baked_l2 = stitch_baked_level("2", w2, h2, 1)
+        assert baked_l0.shape == (4, h0 * 2, w0 * 2)
+        assert baked_l1.shape == (4, h1, w1)
+        assert baked_l2.shape == (4, h2, w2)
+
+        # L1 must equal exact 4x4 rounded box-mean of 2x L0 (zero radiometric or centroid jump!)
+        expected_l1 = (
+            (
+                baked_l0[:, : h1 * 4, : w1 * 4]
+                .reshape((4, h1, 4, w1, 4))
+                .sum(axis=(2, 4), dtype=np.uint32)
+                + 8
+            )
+            // 16
+        ).astype(np.uint16)
+        assert np.array_equal(baked_l1, expected_l1)
+
+        # L2 must equal exact 2x2 rounded box-mean of L1
+        expected_l2 = (
+            (
+                baked_l1[:, : h2 * 2, : w2 * 2]
+                .reshape((4, h2, 2, w2, 2))
+                .sum(axis=(2, 4), dtype=np.uint32)
+                + 2
+            )
+            // 4
+        ).astype(np.uint16)
+        assert np.array_equal(baked_l2, expected_l2)
+
+        # Concurrent multi-threaded tile reads populate the SQLite connection pool cleanly,
+        # and revoke() drains/closes pooled handles and removes the file on disk.
+        from nd2wsi.enhance_cache import _ENHANCE_CHUNK_CACHE
+
+        def fetch_worker(i: int) -> tuple[int, int, int]:
+            _ENHANCE_CHUNK_CACHE.purge_path(cpath)
+            arr = enh_store.read_tile("0", i % 3, (i // 3) % 3, [0, 1, 2, 3], n_total_channels=4)
+            assert arr is not None
+            return arr.shape
+
+        with ThreadPoolExecutor(max_workers=6) as ex:
+            shapes = list(ex.map(fetch_worker, range(18)))
+        assert len(shapes) == 18
+
+        rev = _http_json(sbase + "api/enhance2x/revoke", {"generation": st_v1["generation"]})
+        assert rev["baked"] is False
+        assert not cpath.exists()
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_canvas_drawer_disables_sketch_canvas_edge_smoothing():
+    repo_root = Path(__file__).resolve().parents[1]
+    app_js = (repo_root / "nd2wsi" / "static" / "app.js").read_text(encoding="utf-8")
+    assert "smoothTileEdgesMinZoom: Infinity" in app_js
+    assert "refreshTiles(false" not in app_js
+    assert "refreshTiles({ force: true })" in app_js

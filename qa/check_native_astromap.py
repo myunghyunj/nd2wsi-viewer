@@ -63,13 +63,46 @@ def run():
         bridged = wait_js('window.__qaContext || null')
         check(bridged['id'] == session.id and bridged['role'] == 'agent', 'bridge identity mismatch')
         window.show()
-        source = Path(os.environ.get('ASTROMAP_QA_INPUT', str(qa.parent / 'docs/example_tissue.nd2'))).resolve()
-        if source.suffix.lower() != '.nd2svs' and existing_cache_store(source, read_only=True) is None:
-            isolated_dir = qa / 'isolated-input'
-            isolated_dir.mkdir(parents=True, exist_ok=True)
+        raw_env = os.environ.get('ASTROMAP_QA_INPUT')
+        default_fixture = qa.parent / 'docs/example_tissue.nd2'
+        isolated_dir = session.exports_root / 'isolated-input'
+        isolated_dir.mkdir(parents=True, exist_ok=True)
+        if raw_env:
+            source = Path(raw_env).resolve()
+        elif default_fixture.is_file():
+            source = default_fixture.resolve()
+        else:
+            import numpy as np
+            import tifffile
+            source = isolated_dir / 'synthetic_tissue.ome.tif'
+            if not source.is_file():
+                yy, xx = np.mgrid[0:1600, 0:1800]
+                ch0 = (((xx * 19 + yy * 13) % 42000) + 1200).astype(np.uint16)
+                ch1 = (((xx * 7 + yy * 29) % 36000) + 800).astype(np.uint16)
+                tifffile.imwrite(
+                    source,
+                    np.stack([ch0, ch1], axis=0),
+                    ome=True,
+                    tile=(256, 256),
+                    photometric='minisblack',
+                    metadata={
+                        'axes': 'CYX',
+                        'PhysicalSizeX': 0.325,
+                        'PhysicalSizeXUnit': 'µm',
+                        'PhysicalSizeY': 0.325,
+                        'PhysicalSizeYUnit': 'µm',
+                        'Channel': {'Name': ['DAPI', 'GFP']},
+                    },
+                )
+        if source.suffix.lower() not in ('.nd2svs', '.tif', '.tiff') and existing_cache_store(source, read_only=True) is None:
             isolated_copy = isolated_dir / source.name
             if not isolated_copy.exists():
-                shutil.copy2(source, isolated_copy)
+                import subprocess
+                copied = sys.platform == 'darwin' and subprocess.run(
+                    ['cp', '-c', str(source), str(isolated_copy)], capture_output=True
+                ).returncode == 0
+                if not copied:
+                    shutil.copy2(source, isolated_copy)
             source = ensure_cache(isolated_copy)
         url = api.open_path(str(source))
         check(url, f'open failed: {api._status}')

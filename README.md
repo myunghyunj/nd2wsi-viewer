@@ -21,9 +21,9 @@
 
 ## Recent updates
 
+- **[Cross-level Enhance 2× pyramid alignment & native saved-view export (2.8.2)](docs/release-notes-2.8.2.md).** Eliminate cross-level tile oscillation and odd-width pyramid phase drift during rapid zoom reversals, build `nd2wsi-enhance2x/2` overviews via exact `4×4` / `2×2` box-mean downsampling with a `384 MB` chunk LRU, and route saved-view and GeoJSON exports through native Save panels.
 - **[Pre-baked whole-slide Enhance 2× cache & seamless 2× rendering (2.8.1)](docs/release-notes-2.8.1.md).** Pre-compute and save a coordinate-invariant whole-slide **Enhance 2×** (`✦`) pyramid cache with widefield haze clearing, Airy PSF restoration, live LUT support, `0 ms` On/Off toggle, and one-click cache removal—fixing `2.8.0` WebGL/Canvas `sourceBounds` tile clipping with zero coordinate shifts.
 - **[Max zoom limit, 4:4:4 chroma, and Enhance 2× (2.8.0)](docs/release-notes-2.8.0.md).** Set a saved `100–800 %` zoom ceiling from the status-bar **Zoom** readout, serve `Level 0` tiles in full `4:4:4` chroma, and toggle display-only **Enhance 2×** (`✦`) without altering pixel readouts or exports.
-- **[Faster rendering and leaner bundles (2.7.0)](docs/release-notes-2.7.0.md).** Accelerate 16-bit histograms ~40× and SIMD tile encoding 3–5×, remove LUT/plane blank flashes, and trim packaged app size by 16 %.
 
 <p align="center">
   <img src="docs/overview-sdpc.png" alt="Brightfield SVS slide with Slide Info in the light appearance" width="50%"><img src="docs/overview-nd2.png" alt="Fluorescence ND2 image with Channels &amp; LUTs in the dark appearance" width="50%">
@@ -33,8 +33,8 @@
 
 | Platform | Download | Requirements |
 | --- | --- | --- |
-| macOS (2.8.1) | [DMG](https://github.com/myunghyunj/nd2wsi-viewer/releases/download/v2.8.1/nd2wsi-viewer-2.8.1-macos-arm64.dmg) | Apple silicon · macOS 14 or later |
-| Windows (2.8.1) | [Installer](https://github.com/myunghyunj/nd2wsi-viewer/releases/download/v2.8.1/nd2wsi-viewer-2.8.1-windows-x64-setup.exe) · [Portable ZIP](https://github.com/myunghyunj/nd2wsi-viewer/releases/download/v2.8.1/nd2wsi-viewer-2.8.1-windows-x64.zip) | Windows 11 (x64, or ARM64 via x64 emulation) · WebView2 |
+| macOS (2.8.2) | [DMG](https://github.com/myunghyunj/nd2wsi-viewer/releases/download/v2.8.2/nd2wsi-viewer-2.8.2-macos-arm64.dmg) | Apple silicon · macOS 14 or later |
+| Windows (2.8.2) | [Installer](https://github.com/myunghyunj/nd2wsi-viewer/releases/download/v2.8.2/nd2wsi-viewer-2.8.2-windows-x64-setup.exe) · [Portable ZIP](https://github.com/myunghyunj/nd2wsi-viewer/releases/download/v2.8.2/nd2wsi-viewer-2.8.2-windows-x64.zip) | Windows 11 (x64, or ARM64 via x64 emulation) · WebView2 |
 
 On macOS, drag the app into **Applications**; on first launch, choose **System Settings → Privacy & Security → Open Anyway** once (ad-hoc signed; use **Check for Updates…** from an installed copy or download the DMG manually). On Windows, close the viewer and open **Installer**. Choose **Install**, **Upgrade** or **Reinstall** as offered. Choose **Remove** to open the uninstall confirmation. For a portable copy, extract the entire **Portable ZIP** keeping `_internal` beside `nd2wsi-viewer.exe`, and allow the SmartScreen unsigned-publisher prompt if shown (verify against the accompanying `.sha256` checksum). See the [installation guide](docs/user-guide.md#get-started).
 
@@ -115,7 +115,7 @@ raw **ND2 / TIFF** exports and pixel readouts always keep the original values.
 
 ![Rendering, cache build, Enhance 2×, and bundle footprint benchmarks](docs/performance-benchmarks.png)
 
-Measured on 4-channel `uint16` ND2 scans (`2.7.0`–`2.8.1`): `~40×` faster 16-bit histograms (`180 ms → 4.3 ms`), `~30×` faster pre-baked `Enhance 2×` tile serving (`~7 ms/tile` with live LUTs & `0 ms` On/Off toggle vs. `215 ms` live), `3–5×` faster SIMD tile encoding, `23 s` `.nd2svs` viewing-cache builds (`185 MB/s` on `4.2 GB` / `567 MPx`), and a `16 %` smaller macOS DMG (`108.2 MB`).
+Measured on 4-channel `uint16` ND2 scans (`2.7.0`–`2.8.2`): `~40×` faster 16-bit histograms (`180 ms → 4.3 ms`), `~30×` faster pre-baked `Enhance 2×` tile serving (`~7 ms/tile` with live LUTs & `0 ms` On/Off toggle vs. `215 ms` live), `3–5×` faster SIMD tile encoding, `23 s` `.nd2svs` viewing-cache builds (`185 MB/s` on `4.2 GB` / `567 MPx`), and a `16 %` smaller macOS DMG (`108.2 MB`).
 
 ## Your files stay local
 
