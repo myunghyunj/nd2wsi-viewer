@@ -4,6 +4,17 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <channel>
         <title>nd2wsi-viewer</title>
         <item>
+            <title>2.8.1</title>
+            <pubDate>Fri, 01 Jan 2027 15:23:41 GMT</pubDate>
+            <sparkle:version>2.8.1</sparkle:version>
+            <sparkle:shortVersionString>2.8.1</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description><![CDATA[<h2>nd2wsi-viewer 2.8.1</h2><ul><li>Added pre-baked whole-slide Enhance 2x pyramid caching under nd2wsi/enhance2x/ with widefield defocus-haze clearing, Biggs-Andrews Airy PSF restoration, live LUT/channel adjustments without re-baking, instant 0 ms On/Off toggling on reopen, and Option/Alt-click or right-click cache removal.</li><li>Fixed an OpenSeadragon WebGL and Canvas sourceBounds scaling bug where 1024 x 1024 Enhance 2x tiles rendered only their top-left 512 x 512 quarter across tile boundaries on Level 0, keeping native slide coordinates, annotations, Astromap, Pixel Inspector, and raw exports 100% invariant.</li><li>Tested the upgrade from 2.8.0 on Windows, including annotation retention through upgrade and removal.</li></ul>
+<p><a href="https://github.com/myunghyunj/nd2wsi-viewer/releases/tag/v2.8.1">Full release notes</a></p>]]></description>
+            <enclosure url="https://github.com/myunghyunj/nd2wsi-viewer/releases/download/v2.8.1/nd2wsi-viewer-2.8.1-macos-arm64.dmg" length="112391737" type="application/octet-stream" sparkle:edSignature="FDCpUBa9GqvQkLhhMGGj9KS8X3tzPirOo7m/WyFs4xcZGyZGqrXIHodTvZVYGQJoBXitp7QJ0OPdNVDYRLHDCg=="></enclosure>
+        </item>
+        <item>
             <title>2.8.0</title>
             <pubDate>Fri, 01 Jan 2027 11:20:41 GMT</pubDate>
             <sparkle:version>2.8.0</sparkle:version>
@@ -863,6 +874,6 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
         </item>
     </channel>
 </rss><!-- sparkle-signatures:
-edSignature: GIXyKC17Ildl/HZCj/dcmCUoJWqtzQzF/KM/ah8t1Br6hiJj+RwQBWSTPYpNXQyhfBPFSVot1dmbtsz78g9PBA==
-length: 92208
+edSignature: HJIPmYmaNGCAv4xWnxRifIwuhpTAaB2Y7GXqmA8gtCZhQL9JuH8rBDcrWrYDeB82hlA55RpOUfUip71QJdkMAw==
+length: 93826
 -->
