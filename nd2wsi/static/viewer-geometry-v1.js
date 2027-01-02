@@ -17,6 +17,15 @@
     // server levels: index 0 = full resolution; OSD wants level 0 = smallest.
     const levels = info.levels.slice().reverse();
     const suffix = typeof query === "function" ? query : () => query;
+    const levelCoordDenom = (lv) => {
+      const ds = Number(lv.downsample);
+      const exactFloor =
+        Number.isInteger(ds) &&
+        ds > 1 &&
+        Math.floor(info.width / ds) === lv.width &&
+        Math.floor(info.height / ds) === lv.height;
+      return exactFloor ? info.width / ds : lv.width;
+    };
     return {
       width: info.width,
       height: info.height,
@@ -34,6 +43,15 @@
           Math.ceil(levels[l].width / info.tileSize),
           Math.ceil(levels[l].height / info.tileSize)
         );
+      },
+      getTileAtPoint: function (l, point) {
+        const lv = levels[l];
+        const denom = levelCoordDenom(lv);
+        const maxTx = Math.max(0, Math.ceil(lv.width / info.tileSize) - 1);
+        const maxTy = Math.max(0, Math.ceil(lv.height / info.tileSize) - 1);
+        const tx = Math.min(maxTx, Math.max(0, Math.floor((point.x * denom) / info.tileSize)));
+        const ty = Math.min(maxTy, Math.max(0, Math.floor((point.y * denom) / info.tileSize)));
+        return new OSD.Point(tx, ty);
       },
       getTileBounds: function (l, x, y, isSource) {
         const makeRect = (rx, ry, rw, rh) =>
@@ -53,11 +71,12 @@
               : 1;
           return makeRect(0, 0, sx * mult, sy * mult);
         }
+        const denom = levelCoordDenom(lv);
         return makeRect(
-          px / lv.width,
-          py / lv.width,
-          sx / lv.width,
-          sy / lv.width
+          px / denom,
+          py / denom,
+          sx / denom,
+          sy / denom
         );
       },
       getTileUrl: function (l, x, y) {

@@ -27,6 +27,7 @@ import sqlite3
 import threading
 import time
 import uuid
+import weakref
 from collections import OrderedDict
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
@@ -40,17 +41,18 @@ from . import render
 
 ENHANCE2X_DIR = "enhance2x"
 ENHANCE2X_SUFFIX = ".enhance2x"
-ENHANCE2X_SCHEMA = "nd2wsi-enhance2x/1"
+ENHANCE2X_SCHEMA = "nd2wsi-enhance2x/2"
 
 _BLOSC_LZ4 = Blosc(cname="lz4", clevel=3, shuffle=Blosc.BITSHUFFLE)
 _SAFE_STEM_RE = re.compile(r"[^A-Za-z0-9._-]+")
 _BUILD_MAX_WORKERS = max(1, min(6, (os.cpu_count() or 2) - 1))
+_MAX_POOLED_SQLITE_CONNS = 8
 
 
 class _EnhanceChunkLRU:
     """Thread-safe byte-bounded LRU cache for decompressed pre-baked channel planes."""
 
-    def __init__(self, max_bytes: int = 96 * 1024 * 1024) -> None:
+    def __init__(self, max_bytes: int = 384 * 1024 * 1024) -> None:
         self._max_bytes = max_bytes
         self._used_bytes = 0
         self._lock = threading.Lock()
@@ -87,6 +89,16 @@ class _EnhanceChunkLRU:
 
 
 _ENHANCE_CHUNK_CACHE = _EnhanceChunkLRU()
+_OPEN_STORES_LOCK = threading.Lock()
+_OPEN_ENHANCE_STORES: weakref.WeakSet[Enhance2xStore] = weakref.WeakSet()
+
+
+def _close_open_stores_for_path(path: Path) -> None:
+    target = Path(path)
+    with _OPEN_STORES_LOCK:
+        stores = [s for s in _OPEN_ENHANCE_STORES if s.path == target]
+    for s in stores:
+        s.close()
 
 
 def _frame_tag(frame: tuple[int, int, int] | None) -> str:
@@ -150,6 +162,7 @@ def remove_enhance2x_caches_for_anchor(anchor: Path | None) -> int:
         try:
             if entry.is_file() and not entry.is_symlink():
                 size = entry.stat().st_size
+                _close_open_stores_for_path(entry)
                 _ENHANCE_CHUNK_CACHE.purge_path(entry)
                 entry.unlink(missing_ok=True)
                 freed += size
@@ -203,17 +216,19 @@ def _estimate_physical_windows(root: Any, attrs: dict[str, Any]) -> list[tuple[f
     coarse = levels[-1]
     cw, ch = int(coarse["width"]), int(coarse["height"])
     tile = int(meta["tile"])
-    # Read up to a 1024x1024 sample from the coarsest overview level
+    # Sample uniformly across the entire coarsest overview level (all tiles when <= 4x4)
     sample_planes: list[list[np.ndarray]] = [[] for _ in range(n_ch)]
     all_ch = list(range(n_ch))
-    nx = max(1, min(2, (cw + tile - 1) // tile))
-    ny = max(1, min(2, (ch + tile - 1) // tile))
-    for ty in range(ny):
+    total_nx = max(1, (cw + tile - 1) // tile)
+    total_ny = max(1, (ch + tile - 1) // tile)
+    step_x = max(1, (total_nx + 3) // 4)
+    step_y = max(1, (total_ny + 3) // 4)
+    for ty in range(0, total_ny, step_y):
         y = ty * tile
         h = min(tile, ch - y)
         if h <= 0:
             continue
-        for tx in range(nx):
+        for tx in range(0, total_nx, step_x):
             x = tx * tile
             w = min(tile, cw - x)
             if w <= 0:
@@ -390,6 +405,110 @@ def _bake_single_tile(
     return rows
 
 
+def _block_mean_downsample(canvas: np.ndarray, h: int, w: int, bf: int, *, is_rgb: bool = False) -> np.ndarray:
+    """Exact bf x bf box-mean reduction matching floor-pyramid downsampling."""
+    orig_dtype = canvas.dtype
+    cropped = canvas[: h * bf, : w * bf]
+    area = bf * bf
+    blocks = cropped.reshape((h, bf, w, bf, 3)) if is_rgb else cropped.reshape((h, bf, w, bf))
+    if np.issubdtype(orig_dtype, np.unsignedinteger):
+        acc = blocks.sum(axis=(1, 3), dtype=np.uint64 if orig_dtype.itemsize >= 4 else np.uint32)
+        return np.ascontiguousarray(((acc + (area // 2)) // area).astype(orig_dtype))
+    mean_f32 = blocks.astype(np.float32).mean(axis=(1, 3))
+    return np.ascontiguousarray(_cast_like(mean_f32, orig_dtype))
+
+
+def fetch_parent_tile_blobs(
+    conn: sqlite3.Connection,
+    prev_lv_path: str,
+    ptx_start: int,
+    ptx_end: int,
+    pty_start: int,
+    pty_end: int,
+) -> dict[tuple[int, int, int], tuple[int, int, str, bytes]] | None:
+    """Read compressed parent tile blobs for [ptx_start..ptx_end) x [pty_start..pty_end) from staging SQLite."""
+    rows = conn.execute(
+        "SELECT tx, ty, c, h, w, dtype, data FROM tiles "
+        "WHERE level = ? AND tx >= ? AND tx < ? AND ty >= ? AND ty < ?",
+        (str(prev_lv_path), int(ptx_start), int(ptx_end), int(pty_start), int(pty_end)),
+    ).fetchall()
+    if not rows:
+        return None
+    out: dict[tuple[int, int, int], tuple[int, int, str, bytes]] = {}
+    for ptx, pty, c_val, h_val, w_val, dt_str, blob in rows:
+        out[(int(ptx), int(pty), int(c_val))] = (int(h_val), int(w_val), str(dt_str), blob)
+    present_coords = {(k[0], k[1]) for k in out}
+    for pty in range(pty_start, pty_end):
+        for ptx in range(ptx_start, ptx_end):
+            if (ptx, pty) not in present_coords:
+                return None
+    return out
+
+
+def downsample_baked_tile_from_blobs(
+    lv_path: str,
+    tx: int,
+    ty: int,
+    w: int,
+    h: int,
+    bf: int,
+    p_tile: int,
+    ptx_start: int,
+    ptx_end: int,
+    pty_start: int,
+    pty_end: int,
+    parent_blobs: dict[tuple[int, int, int], tuple[int, int, str, bytes]],
+    *,
+    is_rgb: bool,
+    all_channels: list[int],
+) -> list[tuple[str, int, int, int, int, int, str, str, bytes]]:
+    """Decompress parent baked tiles, perform exact bf x bf box-mean reduction, and Blosc-compress."""
+    rows: list[tuple[str, int, int, int, int, int, str, str, bytes]] = []
+    c_indices = [-1] if is_rgb else all_channels
+    need_h, need_w = h * bf, w * bf
+
+    for ci in c_indices:
+        first_meta = parent_blobs[(ptx_start, pty_start, ci)]
+        dt = np.dtype(first_meta[2])
+        canvas_h = (pty_end - pty_start) * p_tile
+        canvas_w = (ptx_end - ptx_start) * p_tile
+        shape = (canvas_h, canvas_w, 3) if is_rgb else (canvas_h, canvas_w)
+        canvas = np.zeros(shape, dtype=dt)
+        max_y, max_x = 0, 0
+        for pty in range(pty_start, pty_end):
+            y0 = (pty - pty_start) * p_tile
+            for ptx in range(ptx_start, ptx_end):
+                x0 = (ptx - ptx_start) * p_tile
+                ph, pw, _, blob = parent_blobs[(ptx, pty, ci)]
+                raw = _BLOSC_LZ4.decode(blob)
+                sub_shape = (ph, pw, 3) if is_rgb else (ph, pw)
+                sub = np.frombuffer(raw, dtype=dt).reshape(sub_shape)
+                canvas[y0 : y0 + ph, x0 : x0 + pw] = sub
+                max_y = max(max_y, y0 + ph)
+                max_x = max(max_x, x0 + pw)
+
+        if max_y < need_h or max_x < need_w:
+            raise RuntimeError(
+                f"Parent baked coverage ({max_y}x{max_x}) smaller than required ({need_h}x{need_w})"
+            )
+        arr_out = _block_mean_downsample(canvas, h, w, bf, is_rgb=is_rgb)
+        comp_bytes = bytes(_BLOSC_LZ4.encode(arr_out))
+        rows.append(
+            (
+                str(lv_path),
+                int(tx),
+                int(ty),
+                int(ci),
+                int(arr_out.shape[0]),
+                int(arr_out.shape[1]),
+                str(arr_out.dtype),
+                "blosc-lz4",
+                comp_bytes,
+            )
+        )
+    return rows
+
+
 class Enhance2xStore:
     """Verified, Windows-safe read accessor for a pre-baked ``.enhance2x`` SQLite container."""
 
@@ -397,6 +516,74 @@ class Enhance2xStore:
         self.path = Path(path)
         self.mtime_ns = int(mtime_ns)
         self.fingerprint = fingerprint
+        self._pool_lock = threading.Lock()
+        self._pool_cond = threading.Condition(self._pool_lock)
+        self._closed = False
+        self._active_readers = 0
+        self._idle_conns: list[sqlite3.Connection] = []
+        with _OPEN_STORES_LOCK:
+            _OPEN_ENHANCE_STORES.add(self)
+
+    def _open_ro_conn(self) -> sqlite3.Connection:
+        try:
+            uri = self.path.resolve().as_uri() + "?mode=ro"
+            return sqlite3.connect(uri, uri=True, timeout=8.0, check_same_thread=False)
+        except Exception:
+            return sqlite3.connect(str(self.path), timeout=8.0, check_same_thread=False)
+
+    def _checkout_conn(self) -> sqlite3.Connection | None:
+        with self._pool_lock:
+            if self._closed:
+                return None
+            self._active_readers += 1
+            if self._idle_conns:
+                return self._idle_conns.pop()
+        try:
+            return self._open_ro_conn()
+        except Exception:
+            with self._pool_cond:
+                self._active_readers -= 1
+                if self._active_readers == 0:
+                    self._pool_cond.notify_all()
+            return None
+
+    def _checkin_conn(self, conn: sqlite3.Connection, *, discard: bool = False) -> None:
+        to_close: sqlite3.Connection | None = None
+        with self._pool_cond:
+            self._active_readers -= 1
+            if discard or self._closed or len(self._idle_conns) >= _MAX_POOLED_SQLITE_CONNS:
+                to_close = conn
+            else:
+                self._idle_conns.append(conn)
+            if self._active_readers == 0:
+                self._pool_cond.notify_all()
+        if to_close is not None:
+            with contextlib.suppress(Exception):
+                to_close.close()
+
+    def close(self) -> None:
+        conns: list[sqlite3.Connection] = []
+        with self._pool_cond:
+            self._closed = True
+            deadline = time.monotonic() + 2.0
+            while self._active_readers > 0:
+                rem = deadline - time.monotonic()
+                if rem <= 0:
+                    break
+                self._pool_cond.wait(timeout=rem)
+            conns = list(self._idle_conns)
+            self._idle_conns.clear()
+        for c in conns:
+            with contextlib.suppress(Exception):
+                c.close()
+
+    def __del__(self) -> None:
+        conns = getattr(self, "_idle_conns", None)
+        if conns:
+            for c in list(conns):
+                with contextlib.suppress(Exception):
+                    c.close()
+            conns.clear()
 
     @classmethod
     def open_if_valid(cls, path: Path | None, expected_fp: dict[str, Any]) -> Enhance2xStore | None:
@@ -434,12 +621,15 @@ class Enhance2xStore:
             cached = _ENHANCE_CHUNK_CACHE.get(ckey)
             if cached is not None:
                 return cached
+            conn = self._checkout_conn()
+            if conn is None:
+                return None
+            broken = False
             try:
-                with contextlib.closing(sqlite3.connect(path_key, timeout=8.0)) as conn:
-                    row = conn.execute(
-                        "SELECT h, w, dtype, data FROM tiles WHERE level = ? AND tx = ? AND ty = ? AND c = -1",
-                        (lv_str, int(tx), int(ty)),
-                    ).fetchone()
+                row = conn.execute(
+                    "SELECT h, w, dtype, data FROM tiles WHERE level = ? AND tx = ? AND ty = ? AND c = -1",
+                    (lv_str, int(tx), int(ty)),
+                ).fetchone()
                 if row is None:
                     return None
                 h, w, dt_str, blob = int(row[0]), int(row[1]), str(row[2]), row[3]
@@ -448,7 +638,10 @@ class Enhance2xStore:
                 _ENHANCE_CHUNK_CACHE.put(ckey, arr)
                 return arr
             except Exception:
+                broken = True
                 return None
+            finally:
+                self._checkin_conn(conn, discard=broken)
 
         needed = sorted({int(c) for c in channels if 0 <= int(c) < n_total_channels})
         if not needed:
@@ -467,13 +660,16 @@ class Enhance2xStore:
 
         if missing:
             placeholders = ",".join("?" for _ in missing)
+            conn = self._checkout_conn()
+            if conn is None:
+                return None
+            broken = False
             try:
-                with contextlib.closing(sqlite3.connect(path_key, timeout=8.0)) as conn:
-                    q_rows = conn.execute(
-                        f"SELECT c, h, w, dtype, data FROM tiles "
-                        f"WHERE level = ? AND tx = ? AND ty = ? AND c IN ({placeholders})",
-                        (lv_str, int(tx), int(ty), *missing),
-                    ).fetchall()
+                q_rows = conn.execute(
+                    f"SELECT c, h, w, dtype, data FROM tiles "
+                    f"WHERE level = ? AND tx = ? AND ty = ? AND c IN ({placeholders})",
+                    (lv_str, int(tx), int(ty), *missing),
+                ).fetchall()
                 for c_val, h_val, w_val, dt_str, blob in q_rows:
                     ci = int(c_val)
                     raw = _BLOSC_LZ4.decode(blob)
@@ -481,7 +677,10 @@ class Enhance2xStore:
                     _ENHANCE_CHUNK_CACHE.put((path_key, self.mtime_ns, lv_str, tx, ty, ci), arr)
                     found[ci] = arr
             except Exception:
+                broken = True
                 return None
+            finally:
+                self._checkin_conn(conn, discard=broken)
 
         if any(ci not in found for ci in needed):
             return None
@@ -539,8 +738,8 @@ class Enhance2xController:
         l0_tiles, all_tiles = self._total_pyramid_tiles(attrs)
         meta = attrs["nd2wsi"]
         n_ch = 1 if bool(meta.get("rgb")) else max(1, len((attrs.get("omero") or {}).get("channels") or []))
-        # With multi-threaded workers (~45 ms wall-clock per tile across 4-6 cores)
-        est_sec = max(2, int(round(all_tiles * 0.045 * max(1.0, n_ch / 3.0))))
+        # With multi-threaded workers (~45 ms wall-clock per L0 tile + fast box-mean pyramid)
+        est_sec = max(2, int(round((l0_tiles * 0.045 + (all_tiles - l0_tiles) * 0.008) * max(1.0, n_ch / 3.0))))
         # Blosc-LZ4 compressed 1024x1024 uint16 plane averages ~0.65-0.9 MB per channel per L0 tile
         bytes_per_l0_tile = (1.1 if bool(meta.get("rgb")) else 0.75 * n_ch) * 1024 * 1024
         est_mb = max(1, int(round((l0_tiles * bytes_per_l0_tile * 1.08) / (1024 * 1024))))
@@ -561,11 +760,17 @@ class Enhance2xController:
             except OSError:
                 pass
         verified = Enhance2xStore.open_if_valid(path, fp)
+        stale_store: Enhance2xStore | None = None
         with self._lock:
+            prev = self._stores_by_frame.get(ftag)
             if verified is not None:
                 self._stores_by_frame[ftag] = verified
             else:
                 self._stores_by_frame.pop(ftag, None)
+            if prev is not None and prev is not verified:
+                stale_store = prev
+        if stale_store is not None:
+            stale_store.close()
         return verified
 
     def store_for(self, frame: tuple[int, int, int] | None = None) -> Enhance2xStore | None:
@@ -801,7 +1006,12 @@ class Enhance2xController:
 
         path = enhance_cache_path(self._st, frame)
         ftag = _frame_tag(frame)
+        with self._lock:
+            old_store = self._stores_by_frame.pop(ftag, None)
+        if old_store is not None:
+            old_store.close()
         if path is not None:
+            _close_open_stores_for_path(path)
             _ENHANCE_CHUNK_CACHE.purge_path(path)
             try:
                 path.unlink(missing_ok=True)
@@ -834,6 +1044,7 @@ class Enhance2xController:
         if worker is not None and worker.is_alive():
             worker.join(timeout=2.0)
         for s in stores:
+            s.close()
             _ENHANCE_CHUNK_CACHE.purge_path(s.path)
 
     def _run_build(
@@ -853,16 +1064,21 @@ class Enhance2xController:
 
             meta = attrs["nd2wsi"]
             tile = int(meta["tile"])
-            tasks: list[tuple[dict[str, Any], bool, int, int]] = []
-            for idx, lv in enumerate(meta["levels"]):
-                is_finest = idx == 0
+            levels = list(meta["levels"])
+            is_rgb = bool(meta.get("rgb"))
+            omero_chs = (attrs.get("omero") or {}).get("channels") or []
+            all_channels = list(range(len(omero_chs)))
+
+            level_grids: list[tuple[int, dict[str, Any], list[tuple[int, int]]]] = []
+            total_count = 0
+            for idx, lv in enumerate(levels):
                 nx = (int(lv["width"]) + tile - 1) // tile
                 ny = (int(lv["height"]) + tile - 1) // tile
-                for ty in range(ny):
-                    for tx in range(nx):
-                        tasks.append((lv, is_finest, tx, ty))
+                coords = [(tx, ty) for ty in range(ny) for tx in range(nx)]
+                level_grids.append((idx, lv, coords))
+                total_count += len(coords)
 
-            total = max(1, len(tasks))
+            total = max(1, total_count)
             with self._lock:
                 self._total_tiles = total
 
@@ -894,55 +1110,108 @@ class Enhance2xController:
                 done_count = 0
 
                 with ThreadPoolExecutor(max_workers=_BUILD_MAX_WORKERS) as pool:
-                    task_iter = iter(tasks)
-                    futures = set()
-                    for _ in range(min(max_inflight, total)):
-                        lv, is_finest, tx, ty = next(task_iter)
-                        futures.add(
-                            pool.submit(_bake_single_tile, root, attrs, lv, is_finest, tx, ty, phys_windows)
-                        )
-
-                    while futures:
-                        if cancel_ev.is_set() or self._closed or not self._st.is_admitted():
-                            for f in futures:
-                                f.cancel()
-                            raise InterruptedError("Enhance 2× build cancelled")
-
-                        done_set, futures = wait(futures, timeout=0.25, return_when=FIRST_COMPLETED)
-                        if not done_set:
+                    for idx, lv, coords in level_grids:
+                        if not coords:
                             continue
+                        lw, lh = int(lv["width"]), int(lv["height"])
+                        lv_path = str(lv["path"])
+                        use_parent_box_mean = False
+                        ratio_k = 2
+                        parent_mult = 2 if idx == 1 else 1
+                        prev_lv_path = ""
+                        if idx >= 1:
+                            prev_lv = levels[idx - 1]
+                            prev_w, prev_h = int(prev_lv["width"]), int(prev_lv["height"])
+                            ratio_k = max(2, int(round(prev_w / max(1, lw))))
+                            if prev_w // ratio_k == lw and prev_h // ratio_k == lh:
+                                use_parent_box_mean = True
+                                prev_lv_path = str(prev_lv["path"])
 
-                        for fut in done_set:
-                            tile_rows = fut.result()
-                            pending_rows.extend(tile_rows)
-                            done_count += 1
-
-                            if not cancel_ev.is_set() and not self._closed:
-                                try:
-                                    lv, is_finest, tx, ty = next(task_iter)
-                                    futures.add(
-                                        pool.submit(
-                                            _bake_single_tile, root, attrs, lv, is_finest, tx, ty, phys_windows
-                                        )
+                        def submit_coord(
+                            tx: int,
+                            ty: int,
+                            *,
+                            _idx: int = idx,
+                            _lv: dict[str, Any] = lv,
+                            _lw: int = lw,
+                            _lh: int = lh,
+                            _lv_path: str = lv_path,
+                            _use_box: bool = use_parent_box_mean,
+                            _rk: int = ratio_k,
+                            _pm: int = parent_mult,
+                            _prev_path: str = prev_lv_path,
+                        ):
+                            if _use_box:
+                                x, y = tx * tile, ty * tile
+                                w, h = min(tile, _lw - x), min(tile, _lh - y)
+                                ptx0 = (_rk * x) // tile
+                                ptx1 = (_rk * (x + w) + tile - 1) // tile
+                                pty0 = (_rk * y) // tile
+                                pty1 = (_rk * (y + h) + tile - 1) // tile
+                                p_blobs = fetch_parent_tile_blobs(conn, _prev_path, ptx0, ptx1, pty0, pty1)
+                                if p_blobs is not None:
+                                    return pool.submit(
+                                        downsample_baked_tile_from_blobs,
+                                        _lv_path,
+                                        tx,
+                                        ty,
+                                        w,
+                                        h,
+                                        _rk * _pm,
+                                        tile * _pm,
+                                        ptx0,
+                                        ptx1,
+                                        pty0,
+                                        pty1,
+                                        p_blobs,
+                                        is_rgb=is_rgb,
+                                        all_channels=all_channels,
                                     )
-                                except StopIteration:
-                                    pass
+                            return pool.submit(_bake_single_tile, root, attrs, _lv, _idx == 0, tx, ty, phys_windows)
 
-                        if len(pending_rows) >= 48 or not futures:
-                            conn.executemany(
-                                "INSERT OR REPLACE INTO tiles (level, tx, ty, c, h, w, dtype, codec, data) "
-                                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                                pending_rows,
-                            )
-                            conn.commit()
-                            pending_rows.clear()
+                        coord_iter = iter(coords)
+                        futures = set()
+                        for _ in range(min(max_inflight, len(coords))):
+                            tx, ty = next(coord_iter)
+                            futures.add(submit_coord(tx, ty))
 
-                        elapsed = max(0.05, time.monotonic() - t_start)
-                        rate = done_count / elapsed
-                        rem = max(0.0, (total - done_count) / rate) if rate > 0 else None
-                        with self._lock:
-                            self._done_tiles = done_count
-                            self._eta_seconds = rem
+                        while futures:
+                            if cancel_ev.is_set() or self._closed or not self._st.is_admitted():
+                                for f in futures:
+                                    f.cancel()
+                                raise InterruptedError("Enhance 2× build cancelled")
+
+                            done_set, futures = wait(futures, timeout=0.25, return_when=FIRST_COMPLETED)
+                            if not done_set:
+                                continue
+
+                            for fut in done_set:
+                                tile_rows = fut.result()
+                                pending_rows.extend(tile_rows)
+                                done_count += 1
+
+                                if not cancel_ev.is_set() and not self._closed:
+                                    try:
+                                        tx, ty = next(coord_iter)
+                                        futures.add(submit_coord(tx, ty))
+                                    except StopIteration:
+                                        pass
+
+                            if len(pending_rows) >= 48 or not futures:
+                                conn.executemany(
+                                    "INSERT OR REPLACE INTO tiles (level, tx, ty, c, h, w, dtype, codec, data) "
+                                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                                    pending_rows,
+                                )
+                                conn.commit()
+                                pending_rows.clear()
+
+                            elapsed = max(0.05, time.monotonic() - t_start)
+                            rate = done_count / elapsed
+                            rem = max(0.0, (total - done_count) / rate) if rate > 0 else None
+                            with self._lock:
+                                self._done_tiles = done_count
+                                self._eta_seconds = rem
 
                 if cancel_ev.is_set() or self._closed or not self._st.is_admitted():
                     raise InterruptedError("Enhance 2× build cancelled")
@@ -954,6 +1223,12 @@ class Enhance2xController:
                 conn.execute("UPDATE meta SET value = 'true' WHERE key = 'complete'")
                 conn.commit()
 
+            with self._lock:
+                prev_store = self._stores_by_frame.pop(ftag, None)
+            if prev_store is not None:
+                prev_store.close()
+            _close_open_stores_for_path(target_path)
+            _ENHANCE_CHUNK_CACHE.purge_path(target_path)
             os.replace(staging_path, target_path)
             verified = Enhance2xStore.open_if_valid(target_path, fp)
             if verified is None:

@@ -1251,6 +1251,8 @@ class Api:
         with self._open_lock:
             path, self._initial = self._initial, None
         is_agent = self._window_session is not None and self._window_session.role == "agent"
+        if is_agent and path is None and getattr(self, "_window", None) is not None:
+            self._ensure_agent_server()
         return {
             "paths": [str(path)] if path is not None else [],
             "prompt": not self._gui_smoke and not is_agent,
@@ -1412,6 +1414,22 @@ class Api:
 
         return {"ok": True, "items": list(list_recent_files(limit=12))}
 
+    def _ensure_agent_server(self):
+        """Start the isolated loopback server for an Agent window so session.json reaches ready at boot."""
+        if self._window_session is None or self._window_session.role != "agent":
+            return None
+        with self._server_lock:
+            with self._translucent_lock:
+                if self._translucent_owner_closed:
+                    return None
+            if self._httpd is None:
+                self._httpd, _ = start_server([], window_session=self._window_session)
+            server = self._httpd
+            registry = getattr(server, "registry", None)
+            if registry is not None:
+                registry.on_remove = self.close_translucent_viewer
+        return server
+
     def _open_registered(self, path: Path, note, frac, *, shadow_correction: bool = False) -> str:
         with self._translucent_lock:
             if self._translucent_owner_closed:
@@ -1421,16 +1439,9 @@ class Api:
             # apply Agent policy. Existing ND2 caches, native SVS/SDPC and plates
             # are opened read-only; missing/shared-cache repair is refused.
             note("opening in isolated Agent window")
-            with self._server_lock:
-                with self._translucent_lock:
-                    if self._translucent_owner_closed:
-                        raise RuntimeError("The viewer window is closing")
-                if self._httpd is None:
-                    self._httpd, _ = start_server([], window_session=self._window_session)
-                server = self._httpd
-                registry = getattr(server, "registry", None)
-                if registry is not None:
-                    registry.on_remove = self.close_translucent_viewer
+            server = self._ensure_agent_server()
+            if server is None:
+                raise RuntimeError("The viewer window is closing")
             server.registry.open_path(path, on_progress=frac)
             self._prepare_handoff()
             return _server_url(server)
@@ -1994,6 +2005,16 @@ def create_app_window(initial: Path | None, window_session=None):
     window.events.closed += api._close_translucent_windows
     window.events.closed += _record_window_closed
     window.events.shown += _record_window_shown
+    if window_session is not None and window_session.role == "agent":
+        def _start_agent_server(*_args):
+            threading.Thread(
+                target=api._ensure_agent_server,
+                name="agent-session-server",
+                daemon=True,
+            ).start()
+
+        window.events.loaded += _start_agent_server
+        window.events.shown += _start_agent_server
     _wire_file_drop(window)
     if sys.platform == "darwin":
         _inline_traffic_lights(window)
@@ -2002,6 +2023,11 @@ def create_app_window(initial: Path | None, window_session=None):
         _window_chrome.install_macos_download_delegate(
             logger=_dlog,
             show_alerts=window_session is None or window_session.role != "agent",
+            default_dir=(
+                window_session.exports_root
+                if window_session is not None and window_session.role == "agent"
+                else None
+            ),
         )
         window.events.shown += lambda: _install_window_menu(api, window)
         _guard_native_close(api, window)

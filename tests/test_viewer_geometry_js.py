@@ -115,6 +115,54 @@ def test_tile_bounds_doubles_source_dimensions_on_finest_enhance_2x_tiles():
     assert out["coarseOn"] == {"x": 0, "y": 0, "width": 256, "height": 256}
 
 
+def test_tile_bounds_and_tile_at_point_eliminate_odd_dimension_floor_pyramid_shift():
+    out = run("""
+      class Rect{constructor(x,y,w,h){this.x=x;this.y=y;this.width=w;this.height=h;}}
+      const W0=15351, H0=12700, tileSize=512;
+      const levels=[];
+      for(let k=0;k<6;k++){
+        const ds=1<<k;
+        levels.push({path:String(k),width:Math.floor(W0/ds),height:Math.floor(H0/ds),downsample:ds});
+      }
+      const oddInfo={width:W0,height:H0,tileSize,levels};
+      const src=geometry.makeTileSource({info:oddInfo,OSD:{Point,Rect}});
+      const checks=[];
+      for(let osdL=0;osdL<=src.maxLevel;osdL++){
+        const srvIdx=src.maxLevel-osdL;
+        const lv=levels[srvIdx];
+        const ds=lv.downsample;
+        const num=src.getNumTiles(osdL);
+        for(const tx of [0, Math.min(3, num.x-1), num.x-1]){
+          const ty=Math.min(2, num.y-1);
+          const b=src.getTileBounds(osdL,tx,ty,false);
+          const sx=Math.min(tileSize, lv.width-tx*tileSize);
+          const sy=Math.min(tileSize, lv.height-ty*tileSize);
+          checks.push({
+            srvIdx, tx, ty,
+            errX: Math.abs(b.x*W0 - tx*tileSize*ds),
+            errY: Math.abs(b.y*W0 - ty*tileSize*ds),
+            errW: Math.abs(b.width*W0 - sx*ds),
+            errH: Math.abs(b.height*W0 - sy*ds),
+          });
+        }
+      }
+      // At L3 (osdL=2, ds=8, lv.width=1918), point 1536.4 level-px = 12291.2 L0-px lies inside tx=3
+      // (old OSD default scale*width mapped 12291.2/15351*1918 = 1535.699 -> tx=2!).
+      const boundaryPt=src.getTileAtPoint(2, new Point((1536.4*8)/W0, (1024.4*8)/W0));
+      const farCornerPt=src.getTileAtPoint(2, new Point(1.0, H0/W0));
+      const negCornerPt=src.getTileAtPoint(2, new Point(-0.05, -0.05));
+      return {checks, boundaryPt, farCornerPt, negCornerPt};
+    """)
+    for c in out["checks"]:
+        assert c["errX"] == pytest.approx(0.0, abs=1e-9), c
+        assert c["errY"] == pytest.approx(0.0, abs=1e-9), c
+        assert c["errW"] == pytest.approx(0.0, abs=1e-9), c
+        assert c["errH"] == pytest.approx(0.0, abs=1e-9), c
+    assert out["boundaryPt"] == {"x": 3, "y": 2}
+    assert out["farCornerPt"] == {"x": 3, "y": 3}
+    assert out["negCornerPt"] == {"x": 0, "y": 0}
+
+
 @pytest.mark.parametrize("flip", [False, True])
 def test_point_conversions_mirror_x_only_when_the_viewport_is_flipped(flip):
     out = run(f"""

@@ -199,3 +199,76 @@ const results={}; for (const name of ["superseded","changed_tab","refused"]) res
         "before": [], "delivered": [], "rejections": [["old", "scene-select-rejected"]],
         "errors": ["Could not switch series: Export in progress"],
     }
+
+
+def test_download_json_file_stages_http_attachment_for_native_webview_instead_of_blob_url():
+    script = r"""
+const fs = require("fs"), vm = require("vm"), path = require("path"), root = process.argv[1];
+const src = fs.readFileSync(path.join(root, "app.js"), "utf8");
+const fn = src.slice(src.indexOf("function downloadJsonFile("), src.indexOf("let bookmarkRequest ="));
+const posts = [], clicks = [], toasts = [];
+const statusNode = { textContent: "" };
+let shouldFail = false;
+const ctx = vm.createContext({
+  Blob,
+  URL,
+  JSON,
+  Promise,
+  state: { info: { window: { role: "agent", id: "cb9169abcdef0123456789" } } },
+  location: {
+    protocol: "http:",
+    origin: "http://127.0.0.1:51234",
+    pathname: "/tok123/s/slide1/",
+    href: "http://127.0.0.1:51234/tok123/s/slide1/",
+  },
+  fetch: async (url, init) => {
+    posts.push({ url, body: JSON.parse(init.body) });
+    if (shouldFail) {
+      return { ok: false, status: 400, json: async () => ({ error: "disk full" }) };
+    }
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        ok: true,
+        filename: JSON.parse(init.body).filename,
+        download_url: "api/json-export/download?token=abc_token_1234567890",
+      }),
+    };
+  },
+  document: {
+    createElement: () => ({
+      href: "",
+      download: "",
+      click() { clicks.push({ href: this.href, download: this.download }); },
+      remove() {},
+    }),
+    body: { append() {} },
+  },
+  $: (id) => (id === "bookmark-status" ? statusNode : null),
+  showToast: (m) => toasts.push(m),
+  setTimeout: () => { throw new Error("blob URL fallback should not run over http:"); },
+});
+vm.runInContext(fn, ctx);
+(async () => {
+  ctx.downloadJsonFile({ format: "nd2wsi-view-bookmark/1", name: "QA view" }, "QA_view.view.json", "application/json");
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  shouldFail = true;
+  ctx.downloadJsonFile({ format: "nd2wsi-view-bookmark/1", name: "Bad" }, "Bad.view.json", "application/json");
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  console.log(JSON.stringify({ posts, clicks, toasts, status: statusNode.textContent }));
+})().catch((e) => { console.error(e); process.exit(1); });
+"""
+    out = json.loads(run_node(script, STATIC, check=True).stdout)
+    assert out["posts"][0]["url"] == "api/json-export"
+    assert out["posts"][0]["body"]["filename"] == "agent-cb9169abcdef_QA_view.view.json"
+    assert out["clicks"] == [
+        {
+            "href": "http://127.0.0.1:51234/tok123/s/slide1/api/json-export/download?token=abc_token_1234567890",
+            "download": "agent-cb9169abcdef_QA_view.view.json",
+        }
+    ]
+    assert "disk full" in out["status"]
+    assert any("disk full" in t for t in out["toasts"])

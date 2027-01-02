@@ -130,8 +130,93 @@ def test_mac_new_window_remains_owned_by_native_menu_and_unsupported_context_sta
 
 
 def test_empty_entry_embeds_the_same_shared_shortcut_and_window_controller():
-    from nd2wsi.app import BOOT_HTML
+    from html.parser import HTMLParser
 
+    from nd2wsi.app import _build_boot_html
+
+    class _MenuAncestorParser(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.stack: list[str] = []
+            self.menu_ancestors: list[list[str]] = []
+
+        def handle_starttag(self, tag, attrs):
+            attr_map = dict(attrs)
+            if attr_map.get("id") == "window-menu":
+                self.menu_ancestors.append(list(self.stack))
+            if tag not in {"meta", "link", "br", "hr", "img", "input"}:
+                self.stack.append(attr_map.get("id") or tag)
+
+        def handle_endtag(self, tag):
+            if self.stack:
+                self.stack.pop()
+
+    boot_html = _build_boot_html()
     static = MODULE.parent
-    assert (static / "shortcut-router-v1.js").read_text(encoding="utf-8") in BOOT_HTML
-    assert MODULE.read_text(encoding="utf-8") in BOOT_HTML
+    assert (static / "shortcut-router-v1.js").read_text(encoding="utf-8") in boot_html
+    assert MODULE.read_text(encoding="utf-8") in boot_html
+    assert '<details id="window-menu" hidden>' in boot_html
+    assert 'id="window-identity"' in boot_html
+    parser = _MenuAncestorParser()
+    parser.feed(boot_html)
+    assert len(parser.menu_ancestors) == 1
+    assert "drop" not in parser.menu_ancestors[0]
+
+
+@pytest.mark.parametrize("role", ["user", "agent"])
+def test_boot_entry_renders_agent_identity_badge_and_title_while_hiding_user_badge(role):
+    script = r"""
+    const controls = require(process.argv[1]);
+    const router = require(require('path').join(require('path').dirname(process.argv[1]), 'shortcut-router-v1.js'));
+    const options = JSON.parse(process.argv[2]);
+    Object.defineProperty(globalThis, 'navigator', {value:{platform:options.platform}, configurable:true});
+    const kbdUser = {textContent:'⌘N', hasAttribute(){return false;}};
+    const kbdAgent = {textContent:'⇧⌘N', hasAttribute(){return false;}};
+    const elements = new Map([
+      ['window-menu', {hidden:true, dataset:{}, addEventListener(){}, contains(){return false;}}],
+      ['window-identity', {textContent:'', title:'', focus(){}}],
+      ['new-user-window', {disabled:false, textContent:'New Window'}],
+      ['new-agent-window', {disabled:false, textContent:'New Agent Window'}],
+      ['window-action-status', {textContent:''}],
+      ['status', {textContent:''}],
+    ]);
+    const doc = {
+      title: 'nd2wsi-viewer',
+      defaultView: {Nd2ShortcutRouter: router, addEventListener(){}},
+      documentElement: {classList:{classes:new Set(), toggle(c, on){if(on)this.classes.add(c); else this.classes.delete(c);}}},
+      getElementById(id){return elements.get(id) || null;},
+      querySelectorAll(sel){
+        if (sel === 'kbd[data-shortcut]') return [kbdUser, kbdAgent];
+        return [];
+      },
+      addEventListener(){},
+    };
+    const api = {
+      async window_context(){return {role:options.role, id:'9f8e7d6c5b4a', new_window_supported:true};},
+      async new_window(){return {ok:true};},
+    };
+    (async () => {
+      await controls.mount(doc, api);
+      process.stdout.write(JSON.stringify({
+        hidden: elements.get('window-menu').hidden,
+        dataset: elements.get('window-menu').dataset,
+        label: elements.get('window-identity').textContent,
+        docTitle: doc.title,
+        shortcuts: [kbdUser.textContent, kbdAgent.textContent],
+      }));
+    })().catch(e => {console.error(e); process.exit(1);});
+    """
+    out = json.loads(
+        run_node(script, MODULE, json.dumps({"role": role, "platform": "Win32"}), check=True).stdout
+    )
+    assert out["shortcuts"] == ["Ctrl+N", "Shift+Ctrl+N"]
+    if role == "agent":
+        assert out["hidden"] is False
+        assert out["label"] == "Agent · 9f8e7d"
+        assert out["docTitle"] == "nd2wsi-viewer — Agent · 9f8e7d"
+        assert out["dataset"]["role"] == "agent"
+        assert out["dataset"]["sessionId"] == "9f8e7d6c5b4a"
+    else:
+        assert out["hidden"] is True
+        assert out["label"] == "User · 9f8e7d"
+        assert out["docTitle"] == "nd2wsi-viewer"

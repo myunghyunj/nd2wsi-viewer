@@ -98,8 +98,14 @@
     buttons.forEach((button, index) => {
       if (button) button.onclick = () => controller.open(index === 0 ? "user" : "agent");
     });
+    if (context.role === "agent" && typeof doc.title === "string" && !doc.title.includes("Agent ·")) {
+      doc.title = `${doc.title || "nd2wsi-viewer"} — Agent · ${context.id.slice(0, 6)}`;
+    }
     const win = doc.defaultView;
     const shortcuts = win?.Nd2ShortcutRouter;
+    if (shortcuts && doc?.documentElement?.classList && typeof doc.querySelectorAll === "function") {
+      shortcuts.localizeLabels(doc);
+    }
     // AppKit owns macOS key equivalents, including editable controls. Only
     // Windows needs a DOM handler, in both the empty entry page and the shell.
     if (shortcuts && !shortcuts.isMac()) win.addEventListener("keydown", event => {

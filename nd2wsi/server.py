@@ -878,6 +878,8 @@ def make_handler(
                     return self._roi(st, q)
                 if sub == "/api/astromap/download":
                     return self._astromap_download(st, q)
+                if sub == "/api/json-export/download":
+                    return self._json_export_download(st, q)
                 return self._error(404, f"no route for {path}")
             except ConnectionError:
                 # BrokenPipe on macOS, ConnectionReset/Aborted on Windows: the
@@ -1003,6 +1005,8 @@ def make_handler(
                     return self._annotations_post(st, q)
                 if st is not None and sub == "/api/astromap":
                     return self._astromap(st)
+                if st is not None and sub == "/api/json-export":
+                    return self._json_export(st)
                 if st is not None and sub == "/api/reveal":
                     return self._reveal(st)
                 return self._error(404, f"no POST route for {path}")
@@ -1842,6 +1846,55 @@ def make_handler(
                 # The slide closed before the download began.
                 return self._error(409, "slide was closed")
 
+        def _json_export(self, st: ViewerState):
+            try:
+                payload = self._body_json(limit=12 * 1024 * 1024)
+            except (ValueError, json.JSONDecodeError) as exc:
+                return self._error(400, str(exc))
+            if not isinstance(payload, dict):
+                return self._error(400, "expected JSON export payload object")
+            prefix = f"agent-{registry.window_session.id[:12]}_" if registry.agent_window else ""
+            try:
+                with st.exports:
+                    result = registry.json_exports.create(
+                        st,
+                        filename=str(payload.get("filename") or "export.json"),
+                        mime=str(payload.get("mime") or "application/json"),
+                        content=payload.get("content"),
+                        filename_prefix=prefix,
+                    )
+            except (ValueError, TypeError, json.JSONDecodeError) as exc:
+                return self._error(400, str(exc))
+            except LeaseClosed as exc:
+                if exc.lease is not st.exports:
+                    raise
+                return self._error(409, "slide was closed")
+            return self._json(result)
+
+        def _json_export_download(self, st: ViewerState, q: dict):
+            key = (q.get("token") or [""])[0]
+            try:
+                with st.exports, registry.json_exports.download(key, st) as item:
+
+                    def write_body(output) -> None:
+                        view = memoryview(item.data)
+                        step = 1024 * 1024
+                        for offset in range(0, len(view), step):
+                            output.write(view[offset : offset + step])
+
+                    self._stream_file(
+                        write_body,
+                        size=len(item.data),
+                        content_type=item.mime,
+                        filename=item.filename,
+                    )
+            except KeyError as exc:
+                return self._error(404, exc.args[0] if exc.args else "JSON export expired")
+            except LeaseClosed as exc:
+                if exc.lease is not st.exports:
+                    raise
+                return self._error(409, "slide was closed")
+
         def _roi(self, st: ViewerState, q: dict):
             job = parse_job_id(q)
             entered = False
@@ -2113,6 +2166,7 @@ def create_server(
                 return
             self._registry_closed = True
             registry.astromap_downloads.close()
+            registry.json_exports.close()
             registry.close_all(immediate=True)
 
         def shutdown(self) -> None:
@@ -2132,6 +2186,7 @@ def create_server(
             if not getattr(self, "_registry_closed", False):
                 self._registry_closed = self._released_for_relaunch = True
                 registry.astromap_downloads.close()
+                registry.json_exports.close()
             if getattr(self, "_released_for_relaunch", False):
                 registry.close_all_for_relaunch(timeout=timeout)
 
@@ -2146,6 +2201,7 @@ def create_server(
         httpd = _Server((host, port), make_handler(registry, token))
     except BaseException:
         registry.astromap_downloads.close()
+        registry.json_exports.close()
         registry.close_all(immediate=True)
         raise
     httpd.registry = registry  # for embedders

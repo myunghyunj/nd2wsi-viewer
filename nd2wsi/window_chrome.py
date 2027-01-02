@@ -417,6 +417,7 @@ def _download_delegate_class(appkit, foundation):
     class ND2WSIDownloadDelegate(base):
         _logger: Callable[[str], None] = staticmethod(lambda _msg: None)
         _show_alerts: bool = True
+        _default_dir: Path | None = None
 
         def download_decideDestinationUsingResponse_suggestedFilename_completionHandler_(
             self, _download, response, suggestedFilename, completionHandler
@@ -439,12 +440,16 @@ def _download_delegate_class(appkit, foundation):
                 save_dlg = appkit.NSSavePanel.savePanel()
                 initial_dir = _LAST_DOWNLOAD_DIR
                 if initial_dir is None or not initial_dir.is_dir():
-                    dirs = foundation.NSSearchPathForDirectoriesInDomains(
-                        foundation.NSDownloadsDirectory,
-                        foundation.NSUserDomainMask,
-                        True,
-                    )
-                    initial_dir = Path(str(dirs[0])) if dirs else Path.home() / "Downloads"
+                    configured = type(self)._default_dir
+                    if configured is not None and configured.is_dir():
+                        initial_dir = configured
+                    else:
+                        dirs = foundation.NSSearchPathForDirectoriesInDomains(
+                            foundation.NSDownloadsDirectory,
+                            foundation.NSUserDomainMask,
+                            True,
+                        )
+                        initial_dir = Path(str(dirs[0])) if dirs else Path.home() / "Downloads"
                 save_dlg.setDirectoryURL_(foundation.NSURL.fileURLWithPath_(str(initial_dir)))
                 save_dlg.setNameFieldStringValue_(str(suggestedFilename or "export"))
                 ok_code = getattr(
@@ -524,7 +529,10 @@ def _download_delegate_class(appkit, foundation):
 
 
 def install_macos_download_delegate(
-    *, logger: Callable[[str], None], show_alerts: bool = True
+    *,
+    logger: Callable[[str], None],
+    show_alerts: bool = True,
+    default_dir: Path | None = None,
 ) -> bool:
     """Replace pywebview's Cocoa DownloadDelegate with atomic, error-safe saving.
 
@@ -550,12 +558,64 @@ def install_macos_download_delegate(
         delegate_cls = _download_delegate_class(AppKit, Foundation)
         delegate_cls._logger = staticmethod(logger)
         delegate_cls._show_alerts = bool(show_alerts)
+        delegate_cls._default_dir = Path(default_dir) if default_dir is not None else None
         BrowserView.DownloadDelegate = delegate_cls
 
         def webView_navigationAction_didBecomeDownload_(self, _webview, _action, download):
             delegate = BrowserView.DownloadDelegate.alloc().init()
             _ACTIVE_DOWNLOAD_DELEGATES.add(delegate)
             download.setDelegate_(delegate)
+
+        def webView_navigationResponse_didBecomeDownload_(self, _webview, _response, download):
+            delegate = BrowserView.DownloadDelegate.alloc().init()
+            _ACTIVE_DOWNLOAD_DELEGATES.add(delegate)
+            download.setDelegate_(delegate)
+
+        def webView_runOpenPanelWithParameters_initiatedByFrame_completionHandler_(
+            self, webview_host, param, _frame, handler
+        ):
+            try:
+                inst = BrowserView.get_instance("webview", webview_host)
+                if inst is None:
+                    logger("open panel aborted: owning BrowserView instance not found")
+                    handler(None)
+                    return
+                open_dlg = AppKit.NSOpenPanel.openPanel()
+                allows_dirs = (
+                    bool(param.allowsDirectories())
+                    if param is not None and hasattr(param, "allowsDirectories")
+                    else False
+                )
+                allows_multi = (
+                    bool(param.allowsMultipleSelection())
+                    if param is not None and hasattr(param, "allowsMultipleSelection")
+                    else False
+                )
+                open_dlg.setCanChooseFiles_(True)
+                open_dlg.setCanChooseDirectories_(allows_dirs)
+                open_dlg.setAllowsMultipleSelection_(allows_multi)
+                initial_dir = _LAST_DOWNLOAD_DIR
+                if initial_dir is None or not initial_dir.is_dir():
+                    cfg = BrowserView.DownloadDelegate._default_dir
+                    if cfg is not None and cfg.is_dir():
+                        initial_dir = cfg
+                if initial_dir is not None:
+                    open_dlg.setDirectoryURL_(
+                        Foundation.NSURL.fileURLWithPath_(str(initial_dir))
+                    )
+                ok_code = getattr(
+                    AppKit,
+                    "NSModalResponseOK",
+                    getattr(AppKit, "NSFileHandlingPanelOKButton", 1),
+                )
+                if open_dlg.runModal() == ok_code:
+                    urls = list(open_dlg.URLs() or [])
+                    handler(urls if urls else None)
+                else:
+                    handler(None)
+            except Exception as exc:
+                logger(f"open panel failed: {exc!r}")
+                handler(None)
 
         objc.classAddMethods(
             BrowserView.BrowserDelegate,
@@ -564,6 +624,16 @@ def install_macos_download_delegate(
                     webView_navigationAction_didBecomeDownload_,
                     selector=b"webView:navigationAction:didBecomeDownload:",
                     signature=b"v@:@@@",
+                ),
+                objc.selector(
+                    webView_navigationResponse_didBecomeDownload_,
+                    selector=b"webView:navigationResponse:didBecomeDownload:",
+                    signature=b"v@:@@@",
+                ),
+                objc.selector(
+                    webView_runOpenPanelWithParameters_initiatedByFrame_completionHandler_,
+                    selector=b"webView:runOpenPanelWithParameters:initiatedByFrame:completionHandler:",
+                    signature=b"v@:@@@@",
                 ),
             ],
         )
